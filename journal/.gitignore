@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+runs/
+data/*
+!data/README.md
+.env
+.venv/
+.ruff_cache/

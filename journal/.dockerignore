@@ -1,0 +1,8 @@
+*
+!requirements.txt
+!*.py
+!flink/
+!flink/*.java
+!flink/*.py
+!tests/
+!tests/*.py

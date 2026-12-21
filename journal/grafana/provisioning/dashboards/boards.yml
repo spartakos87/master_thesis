@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: Journal
+    type: file
+    disableDeletion: true
+    options:
+      path: /boards

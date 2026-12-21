@@ -1,0 +1,104 @@
+name: varis-journal
+x-log: &logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+x-flink: &flink
+  image: varis-journal-flink:1.17.2
+  logging: *logs
+  profiles: [flink]
+  environment:
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: jobmanager
+      jobmanager.memory.process.size: 2048m
+      taskmanager.numberOfTaskSlots: ${VARIS_SLOTS:-20}
+      taskmanager.memory.process.size: 5120m
+      taskmanager.memory.jvm-metaspace.size: 768m
+      taskmanager.memory.managed.fraction: 0.1
+      parallelism.default: 1
+      rest.bind-address: 0.0.0.0
+      rest.address: jobmanager
+services:
+  jobmanager:
+    <<: *flink
+    build:
+      context: .
+      target: cluster
+    command: jobmanager
+  taskmanager:
+    <<: *flink
+    command: taskmanager
+    depends_on: [jobmanager]
+  mosquitto:
+    image: eclipse-mosquitto:2.0.21
+    logging: *logs
+    volumes: ["./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro"]
+  pulsar:
+    image: apachepulsar/pulsar:4.0.4
+    logging: *logs
+    environment:
+      PULSAR_MEM: "-Xms512m -Xmx1536m -XX:MaxDirectMemorySize=1536m"
+    command: ["bin/pulsar", "standalone", "--advertised-address", "pulsar", "--no-functions-worker"]
+  postgres:
+    image: postgres:16.9-bookworm
+    logging: *logs
+    environment:
+      POSTGRES_PASSWORD: ${VARIS_DB_PASS:?set via run.py}
+      POSTGRES_USER: journal
+    volumes: [db:/var/lib/postgresql/data]
+  rustfs:
+    image: ${VARIS_RUSTFS_IMAGE:-rustfs/rustfs:1.1.0}
+    logging: *logs
+    environment:
+      RUSTFS_ACCESS_KEY: journaladmin
+      RUSTFS_SECRET_KEY: ${VARIS_STORE_PASS:?set via run.py}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "false"
+    command: ["/data"]
+    volumes: [models:/data]
+  worker:
+    build:
+      context: .
+      target: worker
+    image: varis-journal-worker:1
+    logging: *logs
+    user: "${VARIS_UID:-1000}:${VARIS_GID:-1000}"
+    init: true
+    environment:
+      HOME: /tmp
+      PGPASSWORD: ${VARIS_DB_PASS:?set via run.py}
+      VARIS_STORE_PASS: ${VARIS_STORE_PASS:?set via run.py}
+      VARIS_SLOTS: ${VARIS_SLOTS:-20}
+      VARIS_SOURCE: /traces
+    volumes:
+      - ../apache-pulsar/data/in_order_data:/traces:ro
+      - ./data:/data:ro
+      - ./runs:/runs
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    logging: *logs
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    ports: ["127.0.0.1:${VARIS_PROM_PORT:-19090}:9090"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom:/prometheus
+  grafana:
+    image: grafana/grafana:11.6.1
+    logging: *logs
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${VARIS_GRAFANA_PASS:?set via run.py}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /boards/forecasting.json
+    ports: ["127.0.0.1:${VARIS_GRAFANA_PORT:-3300}:3000"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/boards:/boards:ro
+      - plots:/var/lib/grafana
+volumes:
+  db:
+  models:
+  prom:
+  plots:

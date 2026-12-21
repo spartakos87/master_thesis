@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 2s
+  scrape_timeout: 1s
+scrape_configs:
+  - job_name: journal
+    static_configs:
+      - targets: ["worker:9108"]
+  - job_name: pulsar
+    scrape_interval: 10s
+    scrape_timeout: 5s
+    metrics_path: /metrics/
+    static_configs:
+      - targets: ["pulsar:8080"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "pulsar_(rate_in|rate_out|throughput_in|throughput_out|msg_backlog|storage_size|consumers_count|producers_count)"
+        action: keep

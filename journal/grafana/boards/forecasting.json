@@ -1,0 +1,712 @@
+{
+  "uid": "varis",
+  "title": "IoT load forecasting • pipeline experiments",
+  "timezone": "utc",
+  "schemaVersion": 40,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "tags": [
+    "journal",
+    "forecasting"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Window coverage and targets still in the future",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_coverage_pct",
+          "legendFormat": "{{arm}} · coverage_pct · {{devices}} devices"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_future_pct",
+          "legendFormat": "{{arm}} · future_pct · {{devices}} devices"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Time to PostgreSQL commit",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_lag_p50_ms",
+          "legendFormat": "{{arm}} · lag_p50_ms · {{devices}} devices"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_lag_p95_ms",
+          "legendFormat": "{{arm}} · lag_p95_ms · {{devices}} devices"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_lag_p99_ms",
+          "legendFormat": "{{arm}} · lag_p99_ms · {{devices}} devices"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "CPU by container · 100% = one core",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_cpu_pct",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Container memory",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:MiB",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_memory_mib",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Source volume since trial start",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_samples",
+          "legendFormat": "{{arm}} · samples · {{devices}} devices"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_publishes",
+          "legendFormat": "{{arm}} · publishes · {{devices}} devices"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_control",
+          "legendFormat": "{{arm}} · control · {{devices}} devices"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_bridged",
+          "legendFormat": "{{arm}} · bridged · {{devices}} devices"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Outstanding windows and unconfirmed sends",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_pending",
+          "legendFormat": "{{arm}} · pending · {{devices}} devices"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_backlog",
+          "legendFormat": "{{arm}} · backlog · {{devices}} devices"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Prediction errors · native power units",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_mae",
+          "legendFormat": "{{arm}} · mae · {{devices}} devices"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_rmse",
+          "legendFormat": "{{arm}} · rmse · {{devices}} devices"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Most recent stage duration",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_inference_ms",
+          "legendFormat": "{{arm}} · inference_ms · {{devices}} devices"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_db_ms",
+          "legendFormat": "{{arm}} · db_ms · {{devices}} devices"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_fit_ms",
+          "legendFormat": "{{arm}} · fit_ms · {{devices}} devices"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Input quality · measured windows",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_observed",
+          "legendFormat": "{{arm}} · observed · {{devices}} devices"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_imputed",
+          "legendFormat": "{{arm}} · imputed · {{devices}} devices"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_mixed",
+          "legendFormat": "{{arm}} · mixed · {{devices}} devices"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_duplicates",
+          "legendFormat": "{{arm}} · duplicates · {{devices}} devices"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Pulsar backlog · entire local broker",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "sum(pulsar_msg_backlog)",
+          "legendFormat": "Messages"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Network received by container",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_net_rx_bytes",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Network transmitted by container",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 6,
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "journal_net_tx_bytes",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    }
+  ]
+}

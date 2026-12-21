@@ -1,5 +1,11 @@
 # Master Thesis — IoT Message Pipeline Architecture Comparison
 
+## Journal experiments
+
+[Rethinking the Role of Stream Processing Frameworks in IoT Data Ingestion Pipelines for Real-Time Load Forecasting](journal/README.md)
+
+Run `python3 journal/run.py smoke` from the repository root with Docker Compose v2. Preview the full local matrix with `python3 journal/run.py all --plan`. The [journal guide](journal/README.md) covers the alternative pipelines, data, Grafana dashboard, automated exports and restart instructions. The original thesis instructions follow.
+
 ## About This Work
 
 This thesis presents a performance comparison between two different message pipeline architectures, which are two distinct implementations of the same IoT application.
