@@ -1,4 +1,4 @@
-"""Capture the Shelly script's three MQTT topics locally. No control messages."""
+"""Capture Shelly or simulated power packets locally. No control messages."""
 
 import argparse
 import getpass
@@ -17,13 +17,14 @@ SOURCE = re.compile(
     r"(em1:[012]\.act_power|em:0\.(a|b|c|total)_act_power|(switch|pm1):[012]\.apower)"
 )
 KINDS = ("raw", "batch", "health")
+DATA_MODES = ("raw", "batch", "micro", "hybrid")
 
 
 def decode(meter, topic, payload):
     if len(payload) > 16384:
         raise ValueError("Oversized packet")
     kind = topic.rsplit("/", 1)[-1]
-    if kind not in KINDS or topic != f"{TOPIC}{meter}/{kind}":
+    if kind not in DATA_MODES + ("health",) or topic != f"{TOPIC}{meter}/{kind}":
         raise ValueError("Unexpected topic")
     msg = json.loads(payload)
     if not isinstance(msg, dict) or msg.get("meter") != meter or msg.get("v") != 1:
@@ -44,7 +45,12 @@ def decode(meter, topic, payload):
         raise ValueError("Batch not aligned to a ten-minute UTC boundary")
     values = msg.get("p_w")
     n = WIDTH if kind == "batch" else 1
-    if not isinstance(values, list) or len(values) != n:
+    if not isinstance(values, list) or not values:
+        raise ValueError("Expected power slots")
+    if kind in ("micro", "hybrid"):
+        if t % WIDTH + len(values) > WIDTH:
+            raise ValueError("Chunk crosses the UTC window")
+    elif len(values) != n:
         raise ValueError(f"Expected {n} power slots")
     for p in values:
         if p is not None and (type(p) not in (int, float) or not -1e6 <= p <= 1e6):
@@ -99,9 +105,10 @@ def capture(args):
         client.username_pw_set(args.username, pwd)
     if args.tls or args.ca:
         client.tls_set(ca_certs=args.ca)
-    topics = [(f"{TOPIC}{args.meter}/{k}", 1) for k in KINDS]
+    kinds = (args.mode,) if args.mode else KINDS
+    topics = [(f"{TOPIC}{args.meter}/{k}", 1) for k in kinds]
     db = recorder(args.db)
-    counts = dict.fromkeys(KINDS, 0)
+    counts = dict.fromkeys(kinds, 0)
     error = None
 
     def connected(c, userdata, flags, reason, properties):
@@ -134,13 +141,13 @@ def capture(args):
             print("Rejected packet:", e, file=sys.stderr, flush=True)
             return
         counts[kind] += 1
-        if kind != "raw" or counts[kind] % 60 == 1:
+        if kind in ("batch", "health") or counts[kind] % 60 == 1:
             print(
                 t,
                 src,
                 kind,
                 counts[kind],
-                data if kind != "batch" else "600 slots",
+                data if kind in ("raw", "health") else f"{len(json.loads(data))} slots",
                 flush=True,
             )
 
@@ -174,18 +181,25 @@ def series(db, kind):
     ).fetchone()
     if not n:
         return None
-    step = WIDTH if kind == "batch" else 1
-    length = last + step - start
+    tail = db.execute(
+        "SELECT data FROM packets WHERE kind=? AND t=?", (kind, last)
+    ).fetchone()
+    length = last + len(json.loads(tail[0])) - start
     if length > 366 * 86400:
         raise ValueError(
             "Capture spans over a year. Check device time or rotate database."
         )
     values = np.full(length, np.nan)
+    cursor = start
     for t, data, conflicts in db.execute(
         "SELECT t,data,conflicts FROM packets WHERE kind=? ORDER BY t", (kind,)
     ):
+        if t < cursor:
+            raise ValueError(f"Overlapping {kind} packets at {t}")
+        chunk = json.loads(data)
+        cursor = t + len(chunk)
         if not conflicts:
-            values[t - start : t - start + step] = json.loads(data)
+            values[t - start : cursor - start] = chunk
     meta = dict(
         mode=kind,
         start_unix=start,
@@ -225,12 +239,12 @@ def compare(raw, batch):
 
 def check(db):
     result = {}
-    for kind in ("raw", "batch"):
+    for kind in DATA_MODES:
         item = series(db, kind)
         if item is not None:
             result[kind] = item
             print(json.dumps(item[0]))
-    if len(result) == 2:
+    if "raw" in result and "batch" in result:
         print(json.dumps(compare(result["raw"], result["batch"])))
     tail = db.execute(
         "SELECT data FROM packets WHERE kind='health' ORDER BY t DESC LIMIT 1"
@@ -294,13 +308,16 @@ def main():
         sub.add_argument("--meter", default="m01")
         sub.add_argument("--db", type=Path)
         if name == "capture":
+            sub.add_argument(
+                "--mode", choices=DATA_MODES, help="Subscribe only to this data topic"
+            )
             sub.add_argument("--host", required=True)
             sub.add_argument("--port", type=int)
             sub.add_argument("--username", default=os.getenv("MQTT_USERNAME"))
             sub.add_argument("--tls", action="store_true")
             sub.add_argument("--ca", help="CA file for TLS, implies --tls")
         if name == "export":
-            sub.add_argument("--mode", choices=("raw", "batch"), default="raw")
+            sub.add_argument("--mode", choices=DATA_MODES, default="raw")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", args.meter):
         parser.error("Use a short meter alias with letters, digits, - or _")

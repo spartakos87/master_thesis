@@ -4,6 +4,10 @@ When does a stream processor earn its extra cost for a one-minute power forecast
 
 This directory contains a local, instrumented implementation alongside the [original thesis project](../README.md). It reads the original traces directly. The new results describe this implementation and should be reported separately from the thesis measurements. No Azure service or Kubernetes cluster is required.
 
+## Virtual meters
+
+Για προσομοίωση χωρίς broker τρέξε `python3 journal/simulate_meters.py --meters 77 --three-phase 20`. Οι [οδηγίες του προσομοιωτή](SIMULATOR.md) καλύπτουν τη σύγκριση raw, batch, micro και hybrid, τον έλεγχο με πραγματικό MQTT broker και το `--dataset simulated` για ξεχωριστή χρονοσειρά ανά μετρητή.
+
 ## Shelly field trace
 
 Για μετρήσεις από τη συσκευή δες τις [οδηγίες για το Shelly στα 1 Hz](shelly/README.md) και το [script](shelly/power-1hz.js). Στέλνει ενεργό ισχύ σε W ανά δευτερόλεπτο ή ένα JSON ανά δεκάλεπτο. Ο τοπικός καταγραφέας συγκρίνει τις δύο ροές και εξάγει snapshot για `--dataset shelly1hz`. Το υπάρχον replay παραμένει στο ένα λεπτό.

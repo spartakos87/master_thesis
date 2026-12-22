@@ -87,7 +87,11 @@ def parse(argv=None):
         default=5,
         help="Set 200 for the original LSTM epoch count",
     )
-    p.add_argument("--dataset", choices=["repo", "ukdale", "shelly1hz"], default="repo")
+    p.add_argument(
+        "--dataset",
+        choices=["repo", "ukdale", "shelly1hz", "simulated"],
+        default="repo",
+    )
     p.add_argument(
         "--days", type=positive, default=28, help="Days per house for prepare"
     )
@@ -250,7 +254,14 @@ def fingerprint():
 
 
 def input_hash(dataset):
-    if dataset == "shelly1hz":
+    if dataset == "simulated":
+        folder = BASE / "data/simulated"
+        files = [folder / "manifest.json", *sorted(folder.glob("sim*.npy"))]
+        if not files[0].is_file() or len(files) == 1:
+            raise ValueError(
+                "Run python3 journal/simulate_meters.py --mode export first"
+            )
+    elif dataset == "shelly1hz":
         folder = BASE / "data/shelly1hz"
         files = [folder / "power.npy", folder / "power.json"]
         if not all(p.is_file() for p in files):
@@ -591,7 +602,21 @@ def controller(args):
             return 0
         if not any(fits(c, args.slots) for c in cases):
             raise ValueError("Every case exceeds the slot cap")
-    if suite == "offline" and args.dataset == "shelly1hz":
+        if cases[0].dataset == "simulated":
+            path = BASE / "data/simulated/manifest.json"
+            if not path.is_file():
+                raise ValueError(
+                    "Run python3 journal/simulate_meters.py --mode export first"
+                )
+            data = json.loads(path.read_text())
+            active = [c for c in cases if fits(c, args.slots)]
+            meters = max(c.devices for c in active)
+            minutes = max(c.total for c in active) + 11
+            if data["meters"] < meters or data["minutes"] < minutes:
+                raise ValueError(
+                    f"Export at least {meters} meters and {minutes} minutes"
+                )
+    if suite == "offline" and args.dataset in ("shelly1hz", "simulated"):
         input_hash(args.dataset)
     configure(args.slots)
     if suite == "down":

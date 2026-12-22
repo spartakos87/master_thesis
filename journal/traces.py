@@ -98,6 +98,25 @@ def load(dataset):
             base.glob("device_*_in_order_data_*.csv"),
             key=lambda p: int(re.search(r"device_(\d+)", p.name)[1]),
         )
+    elif dataset == "simulated":
+        base = Path(os.getenv("VARIS_DATA", "/data")) / dataset
+        meta = json.loads((base / "manifest.json").read_text())
+        if (
+            not meta.get("synthetic")
+            or meta["units"] != "active power W"
+            or len(meta["files"]) != meta["meters"]
+        ):
+            raise ValueError("Invalid simulation manifest")
+        paths = []
+        for i, item in enumerate(meta["files"], 1):
+            name = item["file"]
+            if (
+                not re.fullmatch(r"sim[a-zA-Z0-9_-]+\.npy", name)
+                or name != f"{meta['prefix']}{i:04d}.npy"
+                or digest(base / name) != item["sha256"]
+            ):
+                raise ValueError(f"Check synthetic trace {i}")
+            paths.append(base / name)
     elif dataset == "shelly1hz":
         base = Path(os.getenv("VARIS_DATA", "/data")) / dataset
         path = base / "power.npy"
@@ -125,6 +144,8 @@ def load(dataset):
             arr = np.array([float(r["aprt_power"]) for r in rows])
         else:
             arr = np.load(path, mmap_mode="r", allow_pickle=False)
+        if dataset == "simulated" and arr.shape != (meta["minutes"] * 60,):
+            raise ValueError("Simulation length does not match manifest")
         if len(arr) < TRAIN + 2 * H:
             raise ValueError(f"Short trace {path}")
         out.append((path, arr))
@@ -135,10 +156,14 @@ class Traces:
     def __init__(self, c):
         self.c = c
         self.files = load(c.dataset)[: c.devices]
-        if c.dataset == "shelly1hz":
+        if c.dataset == "simulated" and c.devices > len(self.files):
+            raise ValueError("Export more distinct virtual meters")
+        if c.dataset in ("shelly1hz", "simulated"):
             required = TRAIN + (c.total + 1) * H
             if len(self.files[0][1]) < required:
-                raise ValueError(f"Collect {required} s for calibration, replay and targets")
+                raise ValueError(
+                    f"Collect {required} s for calibration, replay and targets"
+                )
         self.meta = [
             {"file": p.name, "sha256": digest(p), "n": len(a)} for p, a in self.files
         ]

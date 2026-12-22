@@ -10,6 +10,10 @@ Run `python3 journal/run.py smoke` from the repository root with Docker Compose 
 
 The [Shelly experiment](journal/SHELLY.md) uses quarter-hour energy readings and tests recovery after a backlog. Run `python3 journal/run.py shelly` from the repository root with NumPy.
 
+### Virtual meter fleet
+
+Run `python3 journal/simulate_meters.py --meters 77 --three-phase 20` to compare four reporting policies on the same simulated 1 Hz input. The [simulator guide](journal/SIMULATOR.md) covers MQTT verification, variable packet sizes, and trace export for the benchmark.
+
 ## About This Work
 
 This thesis presents a performance comparison between two different message pipeline architectures, which are two distinct implementations of the same IoT application.

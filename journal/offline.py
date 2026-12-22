@@ -100,7 +100,7 @@ def evaluate(path, dataset, epochs, seed):
                 series[:train_end],
                 settings,
                 seed + idx,
-                extended=dataset in ("ukdale", "shelly1hz"),
+                extended=dataset != "repo",
             )[1]
             for m in MODELS
         }
