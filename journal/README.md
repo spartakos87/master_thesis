@@ -6,6 +6,8 @@ This directory contains a local, instrumented implementation alongside the [orig
 
 ## Shelly field trace
 
+Για μετρήσεις από τη συσκευή δες τις [οδηγίες για το Shelly στα 1 Hz](shelly/README.md) και το [script](shelly/power-1hz.js). Στέλνει ενεργό ισχύ σε W ανά δευτερόλεπτο ή ένα JSON ανά δεκάλεπτο. Ο τοπικός καταγραφέας συγκρίνει τις δύο ροές και εξάγει snapshot για `--dataset shelly1hz`. Το υπάρχον replay παραμένει στο ένα λεπτό.
+
 Run `python3 journal/run.py shelly` with NumPy for the separate [15-minute energy study](SHELLY.md). It includes a filtered single-meter trace, a chronological evaluation, an optional MQTT/SQLite recovery benchmark and a Grafana dashboard. [Pilot results](evidence/meter15/mqtt_summary.csv) cover controlled local replay. Keep the 15-minute Wh series separate from the 1 Hz experiments.
 
 ## Γρήγορη εκκίνηση

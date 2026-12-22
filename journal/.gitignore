@@ -15,4 +15,5 @@ data/meter15/*
 *.db-*
 *.sqlite
 *.sqlite3
+*.sqlite3-*
 local_detail.csv.gz

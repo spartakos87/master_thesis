@@ -1,5 +1,7 @@
 # Single-meter load forecasting and recovery
 
+For new active power samples from the device, see the [1 Hz script and MQTT collector](shelly/README.md).
+
 This case study asks whether a gateway can deliver the current forecast on time after a communication gap and still restore every historical reading. The dataset contains **energy per 15-minute interval**, in Wh. The [1 Hz Flink study](README.md) remains separate. These recordings cannot resolve second-by-second peaks or energy within a minute.
 
 ## Run locally

@@ -98,9 +98,18 @@ def load(dataset):
             base.glob("device_*_in_order_data_*.csv"),
             key=lambda p: int(re.search(r"device_(\d+)", p.name)[1]),
         )
-    else:
+    elif dataset == "shelly1hz":
+        base = Path(os.getenv("VARIS_DATA", "/data")) / dataset
+        path = base / "power.npy"
+        manifest = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        if manifest["units"] != "active power W" or manifest["sha256"] != digest(path):
+            raise ValueError("Check Shelly snapshot units and hash")
+        paths = [path]
+    elif dataset == "ukdale":
         base = Path(os.getenv("VARIS_DATA", "/data")) / "ukdale"
         paths = [base / f"house_{i}.npy" for i in (1, 2, 5)]
+    else:
+        raise ValueError(f"Unknown dataset {dataset}")
     if not paths:
         raise ValueError("No input CSVs. Check the original apache-pulsar data mount.")
     out = []
@@ -126,6 +135,10 @@ class Traces:
     def __init__(self, c):
         self.c = c
         self.files = load(c.dataset)[: c.devices]
+        if c.dataset == "shelly1hz":
+            required = TRAIN + (c.total + 1) * H
+            if len(self.files[0][1]) < required:
+                raise ValueError(f"Collect {required} s for calibration, replay and targets")
         self.meta = [
             {"file": p.name, "sha256": digest(p), "n": len(a)} for p, a in self.files
         ]

@@ -87,7 +87,7 @@ def parse(argv=None):
         default=5,
         help="Set 200 for the original LSTM epoch count",
     )
-    p.add_argument("--dataset", choices=["repo", "ukdale"], default="repo")
+    p.add_argument("--dataset", choices=["repo", "ukdale", "shelly1hz"], default="repo")
     p.add_argument(
         "--days", type=positive, default=28, help="Days per house for prepare"
     )
@@ -250,13 +250,17 @@ def fingerprint():
 
 
 def input_hash(dataset):
-    folder = (
-        BASE / "data/ukdale"
-        if dataset == "ukdale"
-        else BASE.parent / "apache-pulsar/data/in_order_data"
-    )
-    pattern = "house_*.npy" if dataset == "ukdale" else "device_*_in_order_data_*.csv"
-    files = sorted(folder.glob(pattern))
+    if dataset == "shelly1hz":
+        folder = BASE / "data/shelly1hz"
+        files = [folder / "power.npy", folder / "power.json"]
+        if not all(p.is_file() for p in files):
+            raise ValueError("Run python3 journal/collect_1hz.py export first")
+    elif dataset == "ukdale":
+        folder = BASE / "data/ukdale"
+        files = sorted(folder.glob("house_*.npy"))
+    else:
+        folder = BASE.parent / "apache-pulsar/data/in_order_data"
+        files = sorted(folder.glob("device_*_in_order_data_*.csv"))
     if not files:
         raise ValueError(
             f"No {dataset} inputs in {folder}. For UK-DALE run prepare first."
@@ -587,6 +591,8 @@ def controller(args):
             return 0
         if not any(fits(c, args.slots) for c in cases):
             raise ValueError("Every case exceeds the slot cap")
+    if suite == "offline" and args.dataset == "shelly1hz":
+        input_hash(args.dataset)
     configure(args.slots)
     if suite == "down":
         compose("--profile", "meter", "down")

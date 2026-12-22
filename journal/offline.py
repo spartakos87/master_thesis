@@ -100,7 +100,7 @@ def evaluate(path, dataset, epochs, seed):
                 series[:train_end],
                 settings,
                 seed + idx,
-                extended=dataset == "ukdale",
+                extended=dataset in ("ukdale", "shelly1hz"),
             )[1]
             for m in MODELS
         }
@@ -156,7 +156,7 @@ def evaluate(path, dataset, epochs, seed):
             seed=seed,
             models=MODELS,
             files=len(sources),
-            units="W" if dataset == "ukdale" else "aprt_power (source units)",
+            units="aprt_power (source units)" if dataset == "repo" else "W",
         ),
     )
 
