@@ -45,6 +45,7 @@ def parse(argv=None):
     p.add_argument(
         "suite",
         choices=[
+            "shelly",
             "smoke",
             "pilot",
             *SUITES,
@@ -99,7 +100,59 @@ def parse(argv=None):
         action="store_true",
         help="Continue after errors, return a failure at the end",
     )
+    p.add_argument("--meter-dir", type=Path, help="Filtered data directory for shelly")
+    p.add_argument(
+        "--logged-target",
+        choices=("unknown", "same", "next"),
+        default="unknown",
+        help="Only score stored forecasts if alignment is independently known",
+    )
+    p.add_argument(
+        "--monitor", action="store_true", help="Publish the Shelly snapshot to Grafana"
+    )
+    p.add_argument(
+        "--mqtt",
+        choices=("compose", "localhost"),
+        help="Replay historical bursts over a test broker",
+    )
+    p.add_argument(
+        "--deadline-ms",
+        type=positive,
+        default=100,
+        help="Budget for the optional MQTT replay",
+    )
+    p.add_argument(
+        "--sink-delay-ms",
+        type=int,
+        default=0,
+        help="Extra controlled delay per write in the MQTT replay",
+    )
     args = p.parse_args(argv)
+    if args.suite == "shelly":
+        if (
+            args.resume
+            or args.plan
+            or args.dataset != "repo"
+            or args.arms
+            or args.minutes
+            or args.reps
+            or args.warmup is not None
+            or args.drain
+        ):
+            p.error(
+                "shelly uses the recorded 15-minute cadence in its own chronological experiment"
+            )
+        if args.sink_delay_ms < 0:
+            p.error("sink delay must be nonnegative")
+    elif (
+        args.monitor
+        or args.mqtt
+        or args.meter_dir
+        or args.logged_target != "unknown"
+        or args.sink_delay_ms
+        or args.deadline_ms != 100
+    ):
+        p.error("Use shelly for the quarter-hour options")
     if args.warmup is not None and args.warmup < 0:
         p.error("warmup cannot be negative")
     if len(set(args.sizes)) != len(args.sizes):
@@ -133,6 +186,7 @@ def describe(cases, slots):
 
 def configure(slots):
     RUNS.mkdir(exist_ok=True)
+    (RUNS / "meter-targets").mkdir(exist_ok=True)
     file = RUNS / ".secrets.json"
     if not file.exists():
         with os.fdopen(
@@ -397,9 +451,102 @@ def run_trial(root, c):
     return result
 
 
+def shelly(args, root):
+    import csv
+    import shutil
+
+    from meter_lab import analyze, exposition
+
+    folder = (args.meter_dir or BASE / "data/meter15").resolve()
+    root.mkdir(parents=True)
+    print("Meter results", root, flush=True)
+    metadata(root)
+    try:
+        summary, scores, _, scenarios = analyze(
+            folder, root, args.logged_target, args.seed
+        )
+    except ModuleNotFoundError as e:
+        if e.name != "numpy":
+            raise
+        raise ValueError(
+            "Install NumPy in this interpreter with python3 -m pip install numpy"
+        ) from e
+    print("Eligible targets", summary["eligible"])
+    for row in scores:
+        if row["phase"] == "test" and row["mae"] is not None:
+            print(
+                row["cohort"],
+                row["model"],
+                "MAE Wh",
+                round(row["mae"], 3),
+                "RMSE Wh",
+                round(row["rmse"], 3),
+            )
+    print("Simulated recovery cases", len(scenarios))
+    broker = []
+    if args.mqtt == "compose" or args.monitor:
+        configure(args.slots)
+    if args.mqtt == "compose":
+        if not args.no_build:
+            compose("build", "worker")
+        compose("up", "-d", "mosquitto")
+        compose(
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "-v",
+            f"{folder}:/meter:ro",
+            "worker",
+            "python",
+            "meter_mqtt.py",
+            "/meter",
+            f"/runs/{root.name}",
+            "mosquitto",
+            str(args.deadline_ms),
+            str(args.sink_delay_ms),
+        )
+        with (root / "mqtt_summary.csv").open() as f:
+            broker = list(csv.DictReader(f))
+    elif args.mqtt == "localhost":
+        from meter_mqtt import run
+
+        try:
+            broker = run(
+                folder, root, "127.0.0.1", args.deadline_ms, args.sink_delay_ms
+            )
+        except ModuleNotFoundError as e:
+            if e.name != "paho":
+                raise
+            raise ValueError("Install paho-mqtt==2.1.0 to use --mqtt localhost") from e
+    metrics = root / "metrics.prom"
+    metrics.write_text(exposition(summary, scores, scenarios, broker), encoding="ascii")
+    if args.monitor:
+        view = RUNS / "meter-view"
+        view.mkdir(exist_ok=True)
+        dst = view / "metrics.prom"
+        shutil.copyfile(metrics, dst.with_suffix(".tmp"))
+        dst.with_suffix(".tmp").replace(dst)
+        write_json(
+            RUNS / "meter-targets" / "static.json",
+            [dict(targets=["meter-exporter:9200"])],
+        )
+        compose(
+            "--profile", "meter", "up", "-d", "meter-exporter", "prometheus", "grafana"
+        )
+        print(
+            "Dashboard http://127.0.0.1:"
+            + os.getenv("VARIS_GRAFANA_PORT", "3300")
+            + "/d/meter15"
+        )
+    return 0
+
+
 def controller(args):
     suite = args.suite
     root = RUNS / (args.resume or make_id(suite))
+    if suite == "shelly":
+        return shelly(args, root)
     if suite == "report":
         if not (root / "manifest.json").is_file():
             raise ValueError("Missing campaign")
@@ -442,7 +589,8 @@ def controller(args):
             raise ValueError("Every case exceeds the slot cap")
     configure(args.slots)
     if suite == "down":
-        compose("down")
+        compose("--profile", "meter", "down")
+        (RUNS / "meter-targets" / "static.json").unlink(missing_ok=True)
         return 0
     if suite not in ("prepare", "test") and not args.resume:
         root.mkdir()

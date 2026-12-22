@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "period_s": 900,
+  "devices": 1,
+  "energy": {
+    "observations": 13497,
+    "unique_starts": 13493,
+    "conflicted_starts": 4,
+    "rows_at_repeated_starts": 8,
+    "backward_steps": 1,
+    "non_nominal_steps": 42,
+    "largest_step_s": 1041587,
+    "nominal_900s": 13497,
+    "zero_wh": 5,
+    "negative_wh": 0,
+    "missing_forecasts": 73,
+    "negative_forecasts": 554
+  },
+  "snapshot": {
+    "extra_pages_on_copy": 3,
+    "quick_check": {
+      "Shelly_metrics": "ok",
+      "device_metrics": "ok"
+    }
+  },
+  "telemetry": {
+    "observations": 3691715,
+    "bins_by_script": 41097,
+    "distinct_script_labels": 9
+  },
+  "sha256": {
+    "intervals.csv": "75dfca49fb3c6653514fb60d06711e2ca6eb6a8c6361905ece009c8026381937",
+    "telemetry.csv.gz": "42e8c6fcc3966e926b96c732050f9348b1b9a04bf0ab29a6b9ed28ff4eb67763"
+  }
+}

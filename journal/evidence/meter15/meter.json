@@ -1,0 +1,31 @@
+{
+  "input": {
+    "intervals.csv": "75dfca49fb3c6653514fb60d06711e2ca6eb6a8c6361905ece009c8026381937",
+    "telemetry.csv.gz": "42e8c6fcc3966e926b96c732050f9348b1b9a04bf0ab29a6b9ed28ff4eb67763"
+  },
+  "logged_target": "unknown",
+  "units": "Wh per 900 s",
+  "train_end_exclusive": 8098,
+  "validation_end_exclusive": 10797,
+  "observations": 13497,
+  "eligible": {
+    "train": 7998,
+    "validation": 2695,
+    "test": 2631
+  },
+  "invalid_or_insufficient_history": 173,
+  "evaluations": 108,
+  "outage_timings": "synthetic",
+  "seed": 2026,
+  "model": {
+    "alpha": 0.1,
+    "weights": [
+      0.035573617021225634,
+      0.066060076537648,
+      -0.10368328766678117,
+      0.9082029896999474
+    ],
+    "intercept": 8.475755018454976,
+    "validation_mae_wh": 26.583085723497124
+  }
+}

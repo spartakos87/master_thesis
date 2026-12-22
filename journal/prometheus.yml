@@ -15,3 +15,7 @@ scrape_configs:
       - source_labels: [__name__]
         regex: "pulsar_(rate_in|rate_out|throughput_in|throughput_out|msg_backlog|storage_size|consumers_count|producers_count)"
         action: keep
+  - job_name: meter15
+    file_sd_configs:
+      - files: ["/etc/prometheus/meter/*.json"]
+        refresh_interval: 5s

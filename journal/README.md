@@ -4,6 +4,10 @@ When does a stream processor earn its extra cost for a one-minute power forecast
 
 This directory contains a local, instrumented implementation alongside the [original thesis project](../README.md). It reads the original traces directly. The new results describe this implementation and should be reported separately from the thesis measurements. No Azure service or Kubernetes cluster is required.
 
+## Shelly field trace
+
+Run `python3 journal/run.py shelly` with NumPy for the separate [15-minute energy study](SHELLY.md). It includes a filtered single-meter trace, a chronological evaluation, an optional MQTT/SQLite recovery benchmark and a Grafana dashboard. [Pilot results](evidence/meter15/mqtt_summary.csv) cover controlled local replay. Keep the 15-minute Wh series separate from the 1 Hz experiments.
+
 ## Γρήγορη εκκίνηση
 
 Χρησιμοποίησε ένα laptop με Linux ή Ubuntu VM, Python 3.10+ και Docker με Compose v2. Σε Windows προτίμησε WSL2 ή Ubuntu VM. Για την πρώτη δοκιμή σε laptop με 32 GB RAM, ξεκίνα με 6–8 vCPU και 16–20 GiB διαθέσιμα στο Docker, εφόσον το επιτρέπει το σύστημα. Κράτησε ίδια κατανομή πόρων στις συγκρίσεις. Η πρώτη εγκατάσταση κατεβάζει images, βιβλιοθήκες Python και JARs. Όλες οι παρακάτω εντολές εκτελούνται από τη ρίζα του repository.

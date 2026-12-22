@@ -6,6 +6,10 @@
 
 Run `python3 journal/run.py smoke` from the repository root with Docker Compose v2. Preview the full local matrix with `python3 journal/run.py all --plan`. The [journal guide](journal/README.md) covers the alternative pipelines, data, Grafana dashboard, automated exports and restart instructions. The original thesis instructions follow.
 
+### Single-meter case study
+
+The [Shelly experiment](journal/SHELLY.md) uses quarter-hour energy readings and tests recovery after a backlog. Run `python3 journal/run.py shelly` from the repository root with NumPy.
+
 ## About This Work
 
 This thesis presents a performance comparison between two different message pipeline architectures, which are two distinct implementations of the same IoT application.

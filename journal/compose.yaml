@@ -75,6 +75,16 @@ services:
       - ../apache-pulsar/data/in_order_data:/traces:ro
       - ./data:/data:ro
       - ./runs:/runs
+  meter-exporter:
+    image: python:3.11-slim-bookworm
+    profiles: [meter]
+    logging: *logs
+    command: ["python", "-B", "/meter_http.py"]
+    read_only: true
+    user: "65534:65534"
+    volumes:
+      - ./meter_http.py:/meter_http.py:ro
+      - ./runs/meter-view:/view:ro
   prometheus:
     image: prom/prometheus:v2.55.1
     logging: *logs
@@ -82,6 +92,7 @@ services:
     ports: ["127.0.0.1:${VARIS_PROM_PORT:-19090}:9090"]
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./runs/meter-targets:/etc/prometheus/meter:ro
       - prom:/prometheus
   grafana:
     image: grafana/grafana:11.6.1

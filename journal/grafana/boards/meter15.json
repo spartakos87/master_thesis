@@ -1,0 +1,543 @@
+{
+  "uid": "meter15",
+  "title": "Shelly · 15-minute energy and recovery replay",
+  "description": "Latest exported case study. Optional MQTT panels are empty until a measured replay runs. Simulation panels use fixed test conditions.",
+  "schemaVersion": 40,
+  "timezone": "utc",
+  "refresh": "10s",
+  "version": 1,
+  "tags": [
+    "journal",
+    "meter"
+  ],
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Test set · MAE",
+      "type": "bargauge",
+      "description": "Same chronological targets. The stored forecast is excluded.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:Wh",
+          "min": 0,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "meter15_mae_wh",
+          "legendFormat": "{{model}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Test set · RMSE",
+      "type": "bargauge",
+      "description": "Same test split. Lower values are better.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:Wh",
+          "min": 0,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "meter15_rmse_wh",
+          "legendFormat": "{{model}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "MQTT replay · current application ACK p95",
+      "type": "bargauge",
+      "description": "Optional measured burst replay. Includes transport, inference, commit and application ACK.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "1000 * meter15_mqtt_live_ack_p95_seconds",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "MQTT replay · current ACKs within the chosen budget",
+      "type": "bargauge",
+      "description": "Measured burst replay only. The budget is configured for this experiment.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "100 * meter15_mqtt_hits / meter15_mqtt_reconnections",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "MQTT replay · records archived",
+      "type": "bargauge",
+      "description": "After draining all queued origins. Excludes the deliberate retry.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "100 * meter15_mqtt_kept / meter15_mqtt_offered",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "MQTT replay · retries deduplicated",
+      "type": "bargauge",
+      "description": "One duplicate live envelope submitted per recovery burst after timing.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "meter15_mqtt_retry_deduplicated",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Simulation · on-time remote forecasts",
+      "type": "bargauge",
+      "description": "Synthetic outages of 16 intervals, 1 s service time, 5 s budget. Includes offline origins in the denominator.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "meter15_sim_on_time_pct{outage_intervals=\"16\",service_ms=\"1000\",deadline_ms=\"5000\"}",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Simulation · complete archive",
+      "type": "bargauge",
+      "description": "Synthetic outages of 16 intervals, 1 s service time, 5 s budget.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "meter15_sim_archive_pct{outage_intervals=\"16\",service_ms=\"1000\",deadline_ms=\"5000\"}",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Simulation · current ACK p95 at recovery",
+      "type": "bargauge",
+      "description": "Synthetic 4 h outages with a single server and 5 s budget.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "1000 * meter15_sim_recovery_p95_seconds{outage_intervals=\"16\",service_ms=\"1000\",deadline_ms=\"5000\"}",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Simulation · MAE with local fallback",
+      "type": "bargauge",
+      "description": "Includes fallback to persistence when late or offline.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:Wh",
+          "min": 0,
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          },
+          "expr": "meter15_sim_mae_wh{outage_intervals=\"16\",service_ms=\"1000\",deadline_ms=\"5000\"}",
+          "legendFormat": "{{policy}}",
+          "instant": true,
+          "range": false
+        }
+      ]
+    }
+  ]
+}

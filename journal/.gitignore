@@ -6,3 +6,13 @@ data/*
 .env
 .venv/
 .ruff_cache/
+!data/meter15/
+data/meter15/*
+!data/meter15/intervals.csv
+!data/meter15/telemetry.csv.gz
+!data/meter15/manifest.json
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+local_detail.csv.gz

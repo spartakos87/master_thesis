@@ -1,0 +1,3 @@
+data/meter15/*.csv text eol=lf
+data/meter15/*.gz binary
+evidence/meter15/*.csv text eol=lf
