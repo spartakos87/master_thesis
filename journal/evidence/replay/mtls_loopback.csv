@@ -1,0 +1,3 @@
+run,mode,mqtt,mutual_tls,gomaxprocs,meters,first,seed,seconds_per_meter,ramp_wall,speed,chunk_s,jump_w,training_blocks,peak_connected,peak_publishes_in_progress,samples,packets,payload_bytes,pubacks,stream_sha256,elapsed_s,dispatch_lag_p99_ms_ceil,dispatch_lag_max_ms,puback_rtt_p99_ms_ceil
+OB7NGSK24M,raw,True,True,4,100,1,2026,5,2s,1,60,500,94,100,5,500,500,105570,500,d8d167d0aeec6008c4a392a35ea56c022f2531cdde43d52b1f355504c4caf711,7.892724761,6,33.664587,9
+KPNFESGKF3,raw,True,True,4,10000,1,2026,50,30s,1,60,500,94,10000,3968,500000,500000,106054430,500000,61f0e8858296bcd18eb4c57d192eed9501ed625e4f72700fdee704d136262610,80.929108902,23,255.85711,314

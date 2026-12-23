@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Two-host lab. Run through Bash on Linux, macOS or an Ubuntu VM.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+lab=${REPLAY_HOME:-"$HOME/.varis-replay"}
+client="$lab/client"
+server="$lab/server"
+port=28883
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+# Only the client/ directory travels to the traffic generator.
+issue_pair() {
+  local name=$1 dir=$2 purpose=$3 serial=$4
+  openssl ecparam -name prime256v1 -genkey -noout -out "$dir/$name.key"
+  openssl req -new -subj "/CN=$name" -key "$dir/$name.key" -out "$lab/$name.csr"
+  {
+    echo 'basicConstraints=critical,CA:FALSE'
+    echo 'keyUsage=critical,digitalSignature'
+    echo "extendedKeyUsage=$purpose"
+    if [[ $purpose == serverAuth ]]; then echo "subjectAltName=IP:$ip"; fi
+  } > "$lab/$name.ext"
+  openssl x509 -req -in "$lab/$name.csr" -CA "$server/ca.crt" -CAkey "$lab/ca.key" \
+    -set_serial "$serial" -days 90 -sha256 -extfile "$lab/$name.ext" -out "$dir/$name.crt"
+}
+
+setup_lab() {
+  [[ ! -e "$lab" ]] || fail "Incomplete lab or different role. Choose a fresh REPLAY_HOME."
+  mkdir -p "$server" "$client"
+  cat > "$lab/ca.cnf" <<'CA'
+[req]
+distinguished_name=dn
+x509_extensions=ca
+[dn]
+[ca]
+basicConstraints=critical,CA:TRUE,pathlen:0
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+CA
+  openssl ecparam -name prime256v1 -genkey -noout -out "$lab/ca.key"
+  openssl req -new -x509 -days 91 -sha256 -key "$lab/ca.key" -config "$lab/ca.cnf" \
+    -subj '/CN=Meter replay lab' -out "$server/ca.crt"
+  issue_pair server "$server" serverAuth 2
+  issue_pair client "$client" clientAuth 3
+  cp "$server/ca.crt" "$client/ca.crt"
+  printf '%s\n' "$url" > "$client/broker"
+}
+
+start_broker() {
+  local ip=$1 backend=$2 bind octet url
+  [[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "Use the broker laptop's LAN IPv4 address."
+  for octet in ${ip//./ }; do
+    [[ $octet == 0 || $octet != 0* ]] && (( 10#$octet <= 255 )) || fail "Invalid IPv4 address."
+  done
+  [[ $ip != 0.* ]] || fail "Choose one interface, not a wildcard."
+  case $backend in
+    native) command -v mosquitto >/dev/null || fail "Install Mosquitto or use docker."
+            bind=" $ip" ;;
+    docker) command -v docker >/dev/null || fail "Install Docker or use native."
+            bind="" ;;
+    *) fail "Choose native or docker." ;;
+  esac
+  command -v openssl >/dev/null || fail "OpenSSL is required on the broker laptop."
+  url="ssl://$ip:$port"
+  if [[ ! -f "$client/broker" ]]; then setup_lab; fi
+  [[ $(cat "$client/broker") == "$url" && -r "$server/server.key" ]] ||
+    fail "Wrong IP or role. Use the original IP or a fresh REPLAY_HOME."
+  openssl verify -CAfile "$server/ca.crt" "$server/server.crt" "$client/client.crt"
+  cat > "$server/acl" <<'ACL'
+user client
+topic readwrite research/power/v1/+/raw
+topic write research/power/v1/+/micro
+topic write research/power/v1/+/hybrid
+topic write research/power/v1/+/batch
+topic write research/energy/v1/+/interval
+ACL
+  cat > "$server/mosquitto.conf" <<CONF
+listener $port$bind
+cafile ca.crt
+certfile server.crt
+keyfile server.key
+require_certificate true
+use_identity_as_username true
+allow_anonymous false
+acl_file acl
+persistence false
+set_tcp_nodelay true
+max_queued_messages 100000
+max_inflight_messages 500
+log_type error
+log_type warning
+CONF
+  printf 'Broker %s\nCopy only %s to the generator over SSH.\n' "$url" "$client"
+  cd "$server"
+  if [[ $backend == native ]]; then
+    printf 'Open file limit: %s\n' "$(ulimit -n)"
+    exec mosquitto -c mosquitto.conf
+  fi
+  exec docker run --rm --name varis-replay-lan --ulimit nofile=65536:65536 \
+    --user "$(id -u):$(id -g)" -v "$PWD:/lab:ro" -w /lab -p "$ip:$port:$port" \
+    --entrypoint mosquitto eclipse-mosquitto:2.0.21 -c mosquitto.conf
+}
+
+load_client() {
+  [[ -f "$client/broker" ]] || fail "Copy the broker's client directory into $lab first."
+  export MQTT_TLS_DIR="$client"
+  MQTT_TEST_BROKER=$(cat "$client/broker")
+  [[ $MQTT_TEST_BROKER == ssl://* ]] || fail "Expected ssl:// in the client bundle."
+  export MQTT_TEST_BROKER
+  printf 'Broker %s. Open file limit: %s\n' "$MQTT_TEST_BROKER" "$(ulimit -n)" >&2
+}
+
+case ${1:-} in
+  broker) start_broker "${2:-}" "${3:-docker}" ;;
+  check) load_client
+         exec go test -count=1 -run '^TestBroker$' -v . ;;
+  run) shift
+       load_client
+       mkdir -p ../runs/replay
+       out=$(mktemp -d ../runs/replay/lan.XXXXXXXX)
+       printf 'Results: %s/%s\n' "$PWD" "$out" >&2
+       go build -o ../runs/replay/fleet .
+       ../runs/replay/fleet "$@" -broker "$MQTT_TEST_BROKER" | tee "$out/summary.json" ;;
+  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags]" ;;
+esac

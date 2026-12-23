@@ -6,6 +6,8 @@ This directory contains a local, instrumented implementation alongside the [orig
 
 ## Virtual meters
 
+Για εκτέλεση του generator σε **ξεχωριστό laptop**, δες τις [εντολές ανά μηχάνημα](replay/LAN.md) με έλεγχο σύνδεσης, αμοιβαίο TLS και ξεχωριστή μέτρηση χρόνου μέχρι το PUBACK.
+
 Για παράλληλη παραγωγή σε πολλούς πυρήνες και ανεξάρτητη σύνδεση MQTT ανά μετρητή, χρησιμοποίησε το [replay σε Go](replay/README.md). Περιλαμβάνει αναπαραγωγή μετρήσεων Wh, συνθετικό φορτίο 1 Hz βάσει των μετρήσεων και [δοκιμή με 10.000 ταυτόχρονες συνδέσεις](evidence/replay/mqtt.csv).
 
 Για προσομοίωση χωρίς broker τρέξε `python3 journal/simulate_meters.py --meters 77 --three-phase 20`. Οι [οδηγίες του προσομοιωτή](SIMULATOR.md) καλύπτουν τη σύγκριση raw, batch, micro και hybrid, τον έλεγχο με πραγματικό MQTT broker και το `--dataset simulated` για ξεχωριστή χρονοσειρά ανά μετρητή.

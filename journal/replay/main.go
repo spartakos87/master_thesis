@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,6 +26,7 @@ type config struct {
 	seed                 uint64
 	duration, ramp       time.Duration
 	speed, jump          float64
+	tlsConfig            *tls.Config
 }
 
 func (c config) seconds() int                         { return int(c.duration / time.Second) }
@@ -68,24 +70,54 @@ func (c config) validate() error {
 type meterStats struct {
 	packets, samples, bytes, acks int
 	digest                        [32]byte
-	hist                          map[int64]int
-	max                           time.Duration
+	dispatch, puback              delays
 }
 
-func (m *meterStats) lag(d time.Duration) {
-	if m.hist == nil {
-		m.hist = make(map[int64]int)
+type delays struct {
+	hist map[int64]int
+	max  time.Duration
+}
+
+func (d *delays) record(duration time.Duration) {
+	if d.hist == nil {
+		d.hist = make(map[int64]int)
 	}
-	m.hist[(d+time.Millisecond-1).Milliseconds()]++
-	if d > m.max {
-		m.max = d
+	d.hist[(duration+time.Millisecond-1).Milliseconds()]++
+	if duration > d.max {
+		d.max = duration
 	}
+}
+
+func (d *delays) merge(m delays) {
+	for k, n := range m.hist {
+		d.hist[k] += n
+	}
+	d.max = max(d.max, m.max)
+}
+
+func (d delays) p99() *int64 {
+	bins := make([]int64, 0, len(d.hist))
+	count := 0
+	for k, n := range d.hist {
+		bins = append(bins, k)
+		count += n
+	}
+	sort.Slice(bins, func(i, j int) bool { return bins[i] < bins[j] })
+	rank := int(math.Ceil(float64(count) * 0.99))
+	for _, k := range bins {
+		rank -= d.hist[k]
+		if rank <= 0 {
+			return &k
+		}
+	}
+	return nil
 }
 
 type report struct {
 	Run         string   `json:"run"`
 	Mode        string   `json:"mode"`
 	MQTT        bool     `json:"mqtt"`
+	MutualTLS   bool     `json:"mutual_tls"`
 	Procs       int      `json:"gomaxprocs"`
 	Meters      int      `json:"meters"`
 	First       int      `json:"first"`
@@ -106,6 +138,7 @@ type report struct {
 	Elapsed     float64  `json:"elapsed_s"`
 	P99         *int64   `json:"dispatch_lag_p99_ms_ceil"`
 	Max         *float64 `json:"dispatch_lag_max_ms"`
+	AckP99      *int64   `json:"puback_rtt_p99_ms_ceil"`
 }
 
 func replay(ctx context.Context, c config, days []day) (report, error) {
@@ -115,6 +148,13 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 	}
 	if len(days) == 0 {
 		return out, fmt.Errorf("no training data")
+	}
+	if c.broker != "" {
+		cfg, err := clientTLS(c.broker, os.Getenv("MQTT_TLS_DIR"))
+		if err != nil {
+			return out, err
+		}
+		c.tlsConfig = cfg
 	}
 	stats := make([]meterStats, c.meters)
 	var g gauges
@@ -131,12 +171,12 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 	if err := workers.Wait(); err != nil {
 		return out, err
 	}
-	out = report{Run: c.run, Mode: c.mode, MQTT: c.broker != "", Procs: runtime.GOMAXPROCS(0), Meters: c.meters, First: c.first, Seed: c.seed,
+	out = report{Run: c.run, Mode: c.mode, MQTT: c.broker != "", MutualTLS: c.tlsConfig != nil, Procs: runtime.GOMAXPROCS(0), Meters: c.meters, First: c.first, Seed: c.seed,
 		Seconds: c.seconds(), Ramp: c.ramp.String(), Speed: c.speed, Chunk: c.chunk, Jump: c.jump, Blocks: len(days),
 		Connections: g.links.peak.Load(), Pending: g.pending.peak.Load(), Elapsed: time.Since(start).Seconds()}
 	h := sha256.New()
-	hist := map[int64]int{}
-	var maxLag time.Duration
+	dispatch := delays{hist: make(map[int64]int)}
+	puback := delays{hist: make(map[int64]int)}
 	for i, m := range stats {
 		fmt.Fprintf(h, "%d:", c.first+i)
 		h.Write(m.digest[:])
@@ -144,32 +184,17 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 		out.Packets += m.packets
 		out.Bytes += m.bytes
 		out.Acks += m.acks
-		for k, n := range m.hist {
-			hist[k] += n
-		}
-		if m.max > maxLag {
-			maxLag = m.max
-		}
+		dispatch.merge(m.dispatch)
+		puback.merge(m.puback)
 	}
 	out.Digest = fmt.Sprintf("%x", h.Sum(nil))
 	if out.MQTT {
 		if out.Packets != out.Acks {
 			return out, fmt.Errorf("incomplete acknowledgements")
 		}
-		bins := make([]int64, 0, len(hist))
-		for k := range hist {
-			bins = append(bins, k)
-		}
-		sort.Slice(bins, func(i, j int) bool { return bins[i] < bins[j] })
-		rank := int(math.Ceil(float64(out.Packets) * 0.99))
-		for _, k := range bins {
-			rank -= hist[k]
-			if rank <= 0 {
-				out.P99 = &k
-				break
-			}
-		}
-		v := float64(maxLag) / float64(time.Millisecond)
+		out.P99 = dispatch.p99()
+		out.AckP99 = puback.p99()
+		v := float64(dispatch.max) / float64(time.Millisecond)
 		out.Max = &v
 	}
 	return out, nil

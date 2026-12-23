@@ -155,6 +155,38 @@ func TestDifferentWorkerCounts(t *testing.T) {
 	}
 }
 
+func TestDelayPercentiles(t *testing.T) {
+	total := delays{hist: make(map[int64]int)}
+	if total.p99() != nil {
+		t.Fatal("empty result should have no percentile")
+	}
+	for range 2 {
+		var m delays
+		for range 49 {
+			m.record(400 * time.Microsecond)
+		}
+		total.merge(m)
+	}
+	total.record(1300 * time.Microsecond)
+	total.record(10 * time.Millisecond)
+	if p := total.p99(); p == nil || *p != 2 || total.max != 10*time.Millisecond {
+		t.Fatal("incorrect percentile or rounding")
+	}
+}
+
+func TestLabTLS(t *testing.T) {
+	if cfg, err := clientTLS("tcp://127.0.0.1:1883", ""); err != nil || cfg != nil {
+		t.Fatal("local defaults changed")
+	}
+	dir := t.TempDir()
+	if _, err := clientTLS("tcp://127.0.0.1:1883", dir); err == nil {
+		t.Fatal("plaintext downgrade accepted")
+	}
+	if _, err := clientTLS("ssl://127.0.0.1:28883", dir); err == nil {
+		t.Fatal("missing client bundle accepted")
+	}
+}
+
 func TestBroker(t *testing.T) {
 	broker := os.Getenv("MQTT_TEST_BROKER")
 	if broker == "" {
@@ -166,9 +198,11 @@ func TestBroker(t *testing.T) {
 	c.duration = 5 * time.Second
 	c.speed = 5
 	c.ramp = 150 * time.Millisecond
-	opt := mqtt.NewClientOptions().AddBroker(broker).SetAutoReconnect(false).SetClientID("check" + c.run).
-		SetUsername(os.Getenv("MQTT_USERNAME")).SetPassword(os.Getenv("MQTT_PASSWORD"))
-	sub := mqtt.NewClient(opt)
+	cfg, err := clientTLS(broker, os.Getenv("MQTT_TLS_DIR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := mqtt.NewClient(clientOptions(broker, "check"+c.run, cfg))
 	check := func(tok mqtt.Token) {
 		t.Helper()
 		if !tok.WaitTimeout(5*time.Second) || tok.Error() != nil {
@@ -189,7 +223,8 @@ func TestBroker(t *testing.T) {
 		}
 	}))
 	r, err := replay(t.Context(), c, []day{{}})
-	if err != nil || r.Acks != n || r.Connections != int64(c.meters) || r.P99 == nil {
+	if err != nil || r.Acks != n || r.Connections != int64(c.meters) ||
+		r.P99 == nil || r.AckP99 == nil || r.MutualTLS != (cfg != nil) {
 		t.Fatalf("broker: %+v %v", r, err)
 	}
 	seq := map[string]int{}

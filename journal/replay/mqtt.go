@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +43,44 @@ func waitUntil(ctx context.Context, due time.Time) error {
 
 const timeout = 15 * time.Second
 
+// Read the lab credentials once per process, before starting the replay clock.
+// The same immutable TLS config is safe to share across independent sockets.
+func clientTLS(broker, dir string) (*tls.Config, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(broker)
+	if err != nil || u.Scheme != "ssl" || u.Hostname() == "" {
+		return nil, fmt.Errorf("MQTT_TLS_DIR requires ssl://host:port")
+	}
+	ca, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return nil, fmt.Errorf("invalid replay CA certificate")
+	}
+	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "client.crt"), filepath.Join(dir, "client.key"))
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: u.Hostname(),
+		Certificates: []tls.Certificate{pair},
+	}, nil
+}
+
+func clientOptions(broker, id string, cfg *tls.Config) *mqtt.ClientOptions {
+	opts := mqtt.NewClientOptions().AddBroker(broker).SetClientID(id).
+		SetCleanSession(true).SetAutoReconnect(false).SetConnectRetry(false).
+		SetProtocolVersion(4).SetConnectTimeout(timeout).SetWriteTimeout(timeout)
+	if cfg != nil {
+		return opts.SetTLSConfig(cfg)
+	}
+	return opts.SetUsername(os.Getenv("MQTT_USERNAME")).SetPassword(os.Getenv("MQTT_PASSWORD"))
+}
+
 func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, m *meterStats, g *gauges) error {
 	name := fmt.Sprintf("simgo%05d", id)
 	p := c.plan(days, id)
@@ -50,11 +92,7 @@ func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, 
 	if err := waitUntil(ctx, join); err != nil {
 		return err
 	}
-	opts := mqtt.NewClientOptions().AddBroker(c.broker).SetClientID(c.run + name).
-		SetCleanSession(true).SetAutoReconnect(false).SetConnectRetry(false).
-		SetProtocolVersion(4).SetConnectTimeout(timeout).SetWriteTimeout(timeout).
-		SetUsername(os.Getenv("MQTT_USERNAME")).SetPassword(os.Getenv("MQTT_PASSWORD"))
-	client := mqtt.NewClient(opts)
+	client := mqtt.NewClient(clientOptions(c.broker, c.run+name, c.tlsConfig))
 	token := client.Connect()
 	if !token.WaitTimeout(timeout + time.Second) {
 		return fmt.Errorf("CONNECT timeout")
@@ -76,9 +114,9 @@ func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, 
 		if err := waitUntil(ctx, due); err != nil {
 			return err
 		}
-		m.lag(time.Since(due))
 		g.pending.enter()
 		defer g.pending.leave()
+		sent := time.Now()
 		ack := client.Publish(topic, 1, false, b)
 		if !ack.WaitTimeout(timeout) {
 			return fmt.Errorf("PUBACK timeout")
@@ -86,6 +124,8 @@ func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, 
 		if err := ack.Error(); err != nil {
 			return fmt.Errorf("publish: %w", err)
 		}
+		m.puback.record(time.Since(sent))
+		m.dispatch.record(sent.Sub(due))
 		m.acks++
 		return nil
 	})
