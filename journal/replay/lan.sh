@@ -70,10 +70,10 @@ start_broker() {
   cat > "$server/acl" <<'ACL'
 user client
 topic readwrite research/power/v1/+/raw
-topic write research/power/v1/+/micro
-topic write research/power/v1/+/hybrid
-topic write research/power/v1/+/batch
-topic write research/energy/v1/+/interval
+topic readwrite research/power/v1/+/micro
+topic readwrite research/power/v1/+/hybrid
+topic readwrite research/power/v1/+/batch
+topic readwrite research/energy/v1/+/interval
 ACL
   cat > "$server/mosquitto.conf" <<CONF
 listener $port$bind
@@ -95,8 +95,10 @@ CONF
   cd "$server"
   if [[ $backend == native ]]; then
     printf 'Open file limit: %s\n' "$(ulimit -n)"
+    echo "$$" > ../broker.pid
     exec mosquitto -c mosquitto.conf
   fi
+  echo docker > ../broker.pid
   exec docker run --rm --name varis-replay-lan --ulimit nofile=65536:65536 \
     --user "$(id -u):$(id -g)" -v "$PWD:/lab:ro" -w /lab -p "$ip:$port:$port" \
     --entrypoint mosquitto eclipse-mosquitto:2.0.21 -c mosquitto.conf
@@ -113,6 +115,23 @@ load_client() {
 
 case ${1:-} in
   broker) start_broker "${2:-}" "${3:-docker}" ;;
+  dashboard|dashboard-down)
+       mkdir -p ../runs/lan-view
+       if [[ ! -e ../runs/lan-view/metrics.prom ]]; then
+         echo 'replay_active 0' > ../runs/lan-view/metrics.prom
+       fi
+       LAN_UID=$(id -u)
+       LAN_GID=$(id -g)
+       LAN_ADMIN=$(openssl rand -hex 24)
+       export LAN_UID LAN_GID LAN_ADMIN
+       if [[ $1 == dashboard ]]; then
+         docker compose -f monitor/compose.yaml up -d
+         echo 'Grafana http://127.0.0.1:3311/d/meter-replay'
+       else
+         docker compose -f monitor/compose.yaml down
+       fi ;;
+  suite) shift
+         exec python3 campaign.py "$@" ;;
   check) load_client
          exec go test -count=1 -run '^TestBroker$' -v . ;;
   run) shift
@@ -122,5 +141,5 @@ case ${1:-} in
        printf 'Results: %s/%s\n' "$PWD" "$out" >&2
        go build -o ../runs/replay/fleet .
        ../runs/replay/fleet "$@" -broker "$MQTT_TEST_BROKER" | tee "$out/summary.json" ;;
-  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags]" ;;
+  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags] | suite [campaign flags] | dashboard | dashboard-down" ;;
 esac

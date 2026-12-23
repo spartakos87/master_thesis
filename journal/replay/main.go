@@ -9,24 +9,23 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"math"
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"runtime"
-	"sort"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 )
 
 type config struct {
-	run, broker, mode    string
-	meters, first, chunk int
-	seed                 uint64
-	duration, ramp       time.Duration
-	speed, jump          float64
-	tlsConfig            *tls.Config
+	run, broker, mode, statsDir string
+	meters, first, chunk        int
+	seed                        uint64
+	duration, ramp              time.Duration
+	speed, jump                 float64
+	tlsConfig                   *tls.Config
 }
 
 func (c config) seconds() int                         { return int(c.duration / time.Second) }
@@ -95,50 +94,36 @@ func (d *delays) merge(m delays) {
 	d.max = max(d.max, m.max)
 }
 
-func (d delays) p99() *int64 {
-	bins := make([]int64, 0, len(d.hist))
-	count := 0
-	for k, n := range d.hist {
-		bins = append(bins, k)
-		count += n
-	}
-	sort.Slice(bins, func(i, j int) bool { return bins[i] < bins[j] })
-	rank := int(math.Ceil(float64(count) * 0.99))
-	for _, k := range bins {
-		rank -= d.hist[k]
-		if rank <= 0 {
-			return &k
-		}
-	}
-	return nil
-}
-
 type report struct {
-	Run         string   `json:"run"`
-	Mode        string   `json:"mode"`
-	MQTT        bool     `json:"mqtt"`
-	MutualTLS   bool     `json:"mutual_tls"`
-	Procs       int      `json:"gomaxprocs"`
-	Meters      int      `json:"meters"`
-	First       int      `json:"first"`
-	Seed        uint64   `json:"seed"`
-	Seconds     int      `json:"seconds_per_meter"`
-	Ramp        string   `json:"ramp_wall"`
-	Speed       float64  `json:"speed"`
-	Chunk       int      `json:"chunk_s"`
-	Jump        float64  `json:"jump_w"`
-	Blocks      int      `json:"training_blocks"`
-	Connections int64    `json:"peak_connected"`
-	Pending     int64    `json:"peak_publishes_in_progress"`
-	Samples     int      `json:"samples"`
-	Packets     int      `json:"packets"`
-	Bytes       int      `json:"payload_bytes"`
-	Acks        int      `json:"pubacks"`
-	Digest      string   `json:"stream_sha256"`
-	Elapsed     float64  `json:"elapsed_s"`
-	P99         *int64   `json:"dispatch_lag_p99_ms_ceil"`
-	Max         *float64 `json:"dispatch_lag_max_ms"`
-	AckP99      *int64   `json:"puback_rtt_p99_ms_ceil"`
+	StartMS     int64          `json:"start_ms"`
+	EndMS       int64          `json:"end_ms"`
+	DispatchMS  map[string]any `json:"dispatch_ms_ceil,omitempty"`
+	PubackMS    map[string]any `json:"puback_ms_ceil,omitempty"`
+	Run         string         `json:"run"`
+	Mode        string         `json:"mode"`
+	MQTT        bool           `json:"mqtt"`
+	MutualTLS   bool           `json:"mutual_tls"`
+	Procs       int            `json:"gomaxprocs"`
+	Meters      int            `json:"meters"`
+	First       int            `json:"first"`
+	Seed        uint64         `json:"seed"`
+	Seconds     int            `json:"seconds_per_meter"`
+	Ramp        string         `json:"ramp_wall"`
+	Speed       float64        `json:"speed"`
+	Chunk       int            `json:"chunk_s"`
+	Jump        float64        `json:"jump_w"`
+	Blocks      int            `json:"training_blocks"`
+	Connections int64          `json:"peak_connected"`
+	Pending     int64          `json:"peak_publishes_in_progress"`
+	Samples     int            `json:"samples"`
+	Packets     int            `json:"packets"`
+	Bytes       int            `json:"payload_bytes"`
+	Acks        int            `json:"pubacks"`
+	Digest      string         `json:"stream_sha256"`
+	Elapsed     float64        `json:"elapsed_s"`
+	P99         *int64         `json:"dispatch_lag_p99_ms_ceil"`
+	Max         *float64       `json:"dispatch_lag_max_ms"`
+	AckP99      *int64         `json:"puback_rtt_p99_ms_ceil"`
 }
 
 func replay(ctx context.Context, c config, days []day) (report, error) {
@@ -160,6 +145,14 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 	var g gauges
 	workers, ctx := errgroup.WithContext(ctx)
 	start := time.Now()
+	var stopRecording func() error
+	if c.statsDir != "" {
+		stop, err := g.startRecording(c.statsDir, start)
+		if err != nil {
+			return out, err
+		}
+		stopRecording = stop
+	}
 	for i := range stats {
 		workers.Go(func() error {
 			if err := c.meter(ctx, days, c.first+i, start, &stats[i], &g); err != nil {
@@ -168,12 +161,19 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 			return nil
 		})
 	}
-	if err := workers.Wait(); err != nil {
+	err := workers.Wait()
+	end := time.Now()
+	if stopRecording != nil {
+		if writeErr := stopRecording(); err == nil {
+			err = writeErr
+		}
+	}
+	if err != nil {
 		return out, err
 	}
-	out = report{Run: c.run, Mode: c.mode, MQTT: c.broker != "", MutualTLS: c.tlsConfig != nil, Procs: runtime.GOMAXPROCS(0), Meters: c.meters, First: c.first, Seed: c.seed,
+	out = report{StartMS: start.UnixMilli(), EndMS: end.UnixMilli(), Run: c.run, Mode: c.mode, MQTT: c.broker != "", MutualTLS: c.tlsConfig != nil, Procs: runtime.GOMAXPROCS(0), Meters: c.meters, First: c.first, Seed: c.seed,
 		Seconds: c.seconds(), Ramp: c.ramp.String(), Speed: c.speed, Chunk: c.chunk, Jump: c.jump, Blocks: len(days),
-		Connections: g.links.peak.Load(), Pending: g.pending.peak.Load(), Elapsed: time.Since(start).Seconds()}
+		Connections: g.links.peak.Load(), Pending: g.pending.peak.Load(), Elapsed: end.Sub(start).Seconds()}
 	h := sha256.New()
 	dispatch := delays{hist: make(map[int64]int)}
 	puback := delays{hist: make(map[int64]int)}
@@ -194,8 +194,15 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 		}
 		out.P99 = dispatch.p99()
 		out.AckP99 = puback.p99()
+		out.DispatchMS = dispatch.percentiles()
+		out.PubackMS = puback.percentiles()
 		v := float64(dispatch.max) / float64(time.Millisecond)
 		out.Max = &v
+	}
+	if c.statsDir != "" {
+		if err := c.writeStats(stats, dispatch, puback); err != nil {
+			return out, err
+		}
 	}
 	return out, nil
 }
@@ -213,9 +220,21 @@ func run() error {
 	flag.StringVar(&c.mode, "mode", "raw", "raw, micro, hybrid, batch (synthetic W) or interval (recorded Wh)")
 	flag.IntVar(&c.chunk, "chunk", 60, "micro/hybrid maximum samples per packet")
 	flag.Float64Var(&c.jump, "jump-w", 500, "hybrid immediate flush threshold in W")
+	flag.StringVar(&c.statsDir, "stats-dir", "", "new statistics files in this existing directory")
+	flag.StringVar(&c.run, "run-id", c.run, "unique alphanumeric run id up to ten characters")
+	observer := flag.Bool("observe", false, "receive the given run on the broker host")
 	flag.Parse()
+	if !regexp.MustCompile("^[A-Za-z0-9]{1,10}$").MatchString(c.run) {
+		return fmt.Errorf("invalid run id")
+	}
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments")
+	}
+	if *observer {
+		if err := c.validate(); err != nil {
+			return err
+		}
+		return observe(c, os.Stdin, os.Stdout)
 	}
 	days, err := loadDays(*file)
 	if err != nil {

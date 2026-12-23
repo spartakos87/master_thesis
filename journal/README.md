@@ -6,6 +6,8 @@ This directory contains a local, instrumented implementation alongside the [orig
 
 ## Virtual meters
 
+Για [αυτοματοποιημένα πειράματα με δύο laptop](replay/CAMPAIGNS.md) η εντολή `bash journal/replay/lan.sh suite` συντονίζει μέσω SSH τις επαναλήψεις, ελέγχει την παραλαβή στο MQTT και επιστρέφει τα στατιστικά και των δύο μηχανημάτων στο laptop του generator.
+
 Για εκτέλεση του generator σε **ξεχωριστό laptop**, δες τις [εντολές ανά μηχάνημα](replay/LAN.md) με έλεγχο σύνδεσης, αμοιβαίο TLS και ξεχωριστή μέτρηση χρόνου μέχρι το PUBACK.
 
 Για παράλληλη παραγωγή σε πολλούς πυρήνες και ανεξάρτητη σύνδεση MQTT ανά μετρητή, χρησιμοποίησε το [replay σε Go](replay/README.md). Περιλαμβάνει αναπαραγωγή μετρήσεων Wh, συνθετικό φορτίο 1 Hz βάσει των μετρήσεων και [δοκιμή με 10.000 ταυτόχρονες συνδέσεις](evidence/replay/mqtt.csv).

@@ -26,7 +26,10 @@ func (g *gauge) enter() {
 }
 func (g *gauge) leave() { g.current.Add(-1) }
 
-type gauges struct{ links, pending gauge }
+type gauges struct {
+	links, pending    gauge
+	sent, acks, bytes atomic.Int64
+}
 
 func waitUntil(ctx context.Context, due time.Time) error {
 	if wait := time.Until(due); wait > 0 {
@@ -116,6 +119,10 @@ func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, 
 		}
 		g.pending.enter()
 		defer g.pending.leave()
+		if c.statsDir != "" {
+			g.sent.Add(1)
+			g.bytes.Add(int64(len(b)))
+		}
 		sent := time.Now()
 		ack := client.Publish(topic, 1, false, b)
 		if !ack.WaitTimeout(timeout) {
@@ -127,6 +134,9 @@ func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, 
 		m.puback.record(time.Since(sent))
 		m.dispatch.record(sent.Sub(due))
 		m.acks++
+		if c.statsDir != "" {
+			g.acks.Add(1)
+		}
 		return nil
 	})
 }

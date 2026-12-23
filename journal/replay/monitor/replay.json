@@ -1,0 +1,332 @@
+{
+  "uid": "meter-replay",
+  "title": "Smart metering · MQTT receiver",
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "browser",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Received traffic",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_messages_s and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Messages/s",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Payload",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_bytes_s and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Bytes/s",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Platform CPU",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_host_cpu_pct and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Host",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_broker_cpu_pct and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Broker (100% per core)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "replay_process_cpu_pct and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Observer (100% per core)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Memory",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "mbytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_broker_memory_mib and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Broker (MiB)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_process_rss_mib and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Observer RSS (MiB)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Sampled MQTT age · p95 at 1×",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_active_aoi_p95_ms and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Active meters",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Reception checks",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_duplicates and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Duplicates",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_invalid and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Invalid",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "replay_clock_negative and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Negative ages",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Network traffic · whole host",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_host_rx_bytes_s and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "RX",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_host_tx_bytes_s and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "TX",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Finished meters",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_complete_meters and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Complete",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    }
+  ]
+}

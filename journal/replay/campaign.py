@@ -1,0 +1,544 @@
+"""One controller on the generator laptop. Both sides of the data path run in Go."""
+
+import argparse
+import csv
+import hashlib
+import json
+import math
+import os
+import random
+import re
+import secrets
+import shlex
+import statistics
+import subprocess as sp
+import sys
+import threading
+import time
+import traceback
+from datetime import UTC, datetime
+from pathlib import Path
+
+from watch import BASE, FLEET, RUNS, Resources, credentials, provision
+
+DATA = BASE.parent / "data/hourly/Shelly_intervals.csv"
+SUITES = {
+    # sizes, policies, repetitions, simulated seconds, wall ramp, speed
+    "smoke": ([4], ["raw", "micro", "hybrid", "batch", "interval"], 1, 1800, 1, 300),
+    "pilot": ([100, 1000], ["raw", "micro", "hybrid"], 1, 180, 30, 1),
+    "full": ([1000, 5000, 10000], ["raw", "micro", "hybrid", "batch"], 5, 1800, 600, 1),
+}
+
+
+def args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--platform", help="SSH account user@host or local for same-host validation"
+    )
+    p.add_argument(
+        "--remote-dir",
+        default="master_thesis",
+        help="checkout on the broker host, relative to home or absolute",
+    )
+    p.add_argument("--remote-python", default="python3")
+    p.add_argument("--profile", choices=SUITES, default="smoke")
+    p.add_argument("--sizes", type=int, nargs="+")
+    p.add_argument("--modes", nargs="+", choices=SUITES["smoke"][1])
+    p.add_argument("--reps", type=int)
+    p.add_argument("--seconds", type=int, help="event seconds per meter")
+    p.add_argument("--ramp", type=int, help="connection ramp in wall seconds")
+    p.add_argument("--speed", type=int)
+    p.add_argument("--seed", type=int, default=2026)
+    p.add_argument("--pause", type=int, default=3, help="idle seconds between runs")
+    p.add_argument("--plan", action="store_true")
+    p.add_argument(
+        "--resume", type=Path, help="campaign directory on the generator laptop"
+    )
+    a = p.parse_args(argv)
+    if a.platform and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._@-]*", a.platform):
+        p.error("Use an SSH host alias or user@host")
+    if a.pause < 0 or a.seed < 0:
+        p.error("Use nonnegative seed and pause")
+    if not a.platform and not a.plan:
+        p.error("Supply --platform user@host or --platform local")
+    return a
+
+
+def plan(a):
+    s, m, r, d, ramp, v = [
+        val if val is not None else default
+        for val, default in zip(
+            (a.sizes, a.modes, a.reps, a.seconds, a.ramp, a.speed), SUITES[a.profile]
+        )
+    ]
+    if not (
+        1 <= min(s) <= max(s) <= 999999
+        and r > 0
+        and 1 <= d <= 86400
+        and 0 <= ramp <= 86400
+        and 1 <= v <= 1000000
+    ):
+        raise ValueError("Check sizes, repetitions, duration, ramp and speed")
+    if len(set(s)) != len(s) or len(set(m)) != len(m):
+        raise ValueError("Repeated size or mode")
+    if ("batch" in m and d % 600) or ("interval" in m and d % 900):
+        raise ValueError(
+            "batch needs multiples of 600 seconds, interval multiples of 900"
+        )
+    out = []
+    for rep in range(1, r + 1):
+        block = [
+            {
+                "meters": n,
+                "mode": mode,
+                "rep": rep,
+                "seed": a.seed + rep - 1,
+                "seconds": d,
+                "ramp": ramp,
+                "speed": v,
+            }
+            for n in s
+            for mode in m
+        ]
+        random.Random(a.seed + rep - 1).shuffle(block)
+        for t in block:
+            t["case"] = f"{len(out) + 1:03d}_{t['mode']}_{t['meters']}_r{rep:02d}"
+            out.append(t)
+    return out
+
+
+def save(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    temp.replace(path)
+
+
+def table(path, rows):
+    if not rows:
+        return
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", newline="") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=list(dict.fromkeys(k for r in rows for k in r))
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+    tmp.replace(path)
+
+
+def remote(a, *cmd):
+    if a.platform == "local":
+        return [sys.executable, "-u", "watch.py", *cmd]
+    wd = str(Path(a.remote_dir) / "journal/replay")
+    command = f"cd {shlex.quote(wd)} && exec " + shlex.join(
+        [a.remote_python, "-u", "watch.py", *cmd]
+    )
+    return [
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=12",
+        "-o",
+        "ServerAliveInterval=10",
+        "-o",
+        "ServerAliveCountMax=3",
+        a.platform,
+        command,
+    ]
+
+
+def stop(proc):
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def receive(proc, path, ready, problems):
+    try:
+        with path.open("w") as f:
+            for line in proc.stdout:
+                f.write(line)
+                f.flush()
+                if json.loads(line).get("event") == "ready":
+                    ready.set()
+    except (OSError, ValueError) as e:
+        problems.append(str(e))
+    finally:
+        if not ready.is_set():
+            problems.append("Observer failed to subscribe, see platform.log")
+            ready.set()
+
+
+def run_case(a, case, path):
+    run = secrets.token_hex(5)
+    save(path / "case.json", dict(**case, run=run))
+    broker, env = credentials()
+    flags = [
+        "-run-id",
+        run,
+        "-mode",
+        case["mode"],
+        "-meters",
+        str(case["meters"]),
+        "-duration",
+        str(case["seconds"]) + "s",
+        "-speed",
+        str(case["speed"]),
+    ]
+    watcher = publisher = reader = None
+    problems = []
+    ready = threading.Event()
+    with (
+        (path / "platform.log").open("w") as log,
+        (path / "generator.log").open("w") as errors,
+    ):
+        try:
+            watcher = sp.Popen(
+                remote(a, "observe", *flags),
+                text=True,
+                stdin=sp.PIPE,
+                stdout=sp.PIPE,
+                stderr=log,
+            )
+            reader = threading.Thread(
+                target=receive,
+                args=(watcher, path / "platform.jsonl", ready, problems),
+                daemon=True,
+            )
+            reader.start()
+            if not ready.wait(50):
+                raise TimeoutError("Subscriber setup timed out")
+            if problems:
+                raise RuntimeError(problems)
+            cmd = [
+                str(FLEET),
+                *flags,
+                "-broker",
+                broker,
+                "-ramp",
+                str(case["ramp"]) + "s",
+                "-seed",
+                str(case["seed"]),
+                "-stats-dir",
+                str(path),
+            ]
+            deadline = (
+                time.monotonic() + case["ramp"] + case["seconds"] / case["speed"] + 90
+            )
+            with (
+                (path / "summary.json").open("w") as out,
+                (path / "generator.jsonl").open("w") as samples,
+            ):
+                publisher = sp.Popen(cmd, stdout=out, stderr=errors, env=env)
+                resources = Resources(publisher.pid, "generator")
+                while publisher.poll() is None:
+                    if watcher.poll() is not None or problems:
+                        raise RuntimeError("Platform collector stopped")
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("Generator timed out")
+                    try:
+                        publisher.wait(timeout=1)
+                    except sp.TimeoutExpired:
+                        try:
+                            row = resources.sample()
+                        except resources.ps.NoSuchProcess:
+                            break
+                        print(json.dumps(row), file=samples, flush=True)
+                if publisher.wait(timeout=5):
+                    raise RuntimeError("Generator failed, see generator.log")
+            source = json.loads((path / "summary.json").read_text())
+            print(source["packets"], file=watcher.stdin, flush=True)
+            watcher.stdin.close()
+            if watcher.wait(timeout=55):
+                raise RuntimeError("Collector failed, see platform.log")
+            reader.join(5)
+            if problems or reader.is_alive():
+                raise RuntimeError(f"Collector did not finish cleanly {problems}")
+        finally:
+            stop(publisher)
+            if watcher and not watcher.stdin.closed:
+                watcher.stdin.close()
+            if reader:
+                reader.join(2)
+            stop(watcher)
+            if reader:
+                reader.join(3)
+
+
+def series(path):
+    events = {}
+    for file in ("platform", "generator", "publisher"):
+        src = path / (file + ".jsonl")
+        if not src.is_file():
+            continue
+        for line in src.read_text().splitlines():
+            item = json.loads(line)
+            event = item.pop("event", file)
+            if event == "result":
+                save(path / "receiver.json", item)
+            elif event != "ready":
+                events.setdefault(event, []).append(item)
+    return events
+
+
+def analyse(case, path):
+    events = series(path)
+    src = json.loads((path / "summary.json").read_text())
+    recv = json.loads((path / "receiver.json").read_text())
+    metrics = {
+        k: src[k]
+        for k in (
+            "run",
+            "start_ms",
+            "end_ms",
+            "stream_sha256",
+            "elapsed_s",
+            "samples",
+            "packets",
+            "payload_bytes",
+            "pubacks",
+            "peak_connected",
+            "peak_publishes_in_progress",
+            "dispatch_lag_max_ms",
+            "gomaxprocs",
+            "mutual_tls",
+        )
+    }
+    metrics.update(
+        {
+            k: recv[k]
+            for k in (
+                "received",
+                "samples_received",
+                "received_bytes",
+                "complete_meters",
+                "duplicates",
+                "invalid",
+                "clock_negative",
+            )
+        }
+    )
+    metrics.update(
+        publish_rate_s=src["packets"] / src["elapsed_s"],
+        payload_bytes_s=src["payload_bytes"] / src["elapsed_s"],
+    )
+    for item, label, name in (
+        (src, "dispatch_ms_ceil", "dispatch"),
+        (src, "puback_ms_ceil", "puback"),
+        (recv, "sampled_aoi_ms", "mqtt_aoi"),
+        (recv, "age_at_receipt_ms", "age_at_receipt"),
+    ):
+        for per, val in item.get(label, {}).items():
+            metrics[f"{name}_{per}_ms"] = val
+    dt = 900 if case["mode"] == "interval" else 1
+    lo = src["start_ms"] + 1000 * (case["ramp"] + 1 + dt / case["speed"])
+    hi = src["start_ms"] + 1000 * (1 + (case["seconds"] - dt) / case["speed"])
+    metrics["common_window_s"] = max(0, (hi - lo) / 1000)
+    for k, data in events.items():
+        for r in data:
+            t = r["epoch_ms"]
+            r["phase"] = "shared" if lo <= t < hi else ("startup" if t < lo else "tail")
+        table(path / (k + ".csv"), data)
+        for phase in ["all", "shared"]:
+            rows = [
+                r
+                for r in data
+                if src["start_ms"] <= r["epoch_ms"] <= src["end_ms"]
+                and (phase == "all" or r["phase"] == phase)
+            ]
+            metrics[f"{k}_{phase}_ticks"] = len(rows)
+            for key in (
+                "host_cpu_pct",
+                "host_ram_pct",
+                "host_rx_bytes_s",
+                "host_tx_bytes_s",
+                "process_cpu_pct",
+                "process_rss_mib",
+                "broker_cpu_pct",
+                "broker_memory_mib",
+                "messages_s",
+                "bytes_s",
+            ):
+                values = sorted(r[key] for r in rows if key in r)
+                if values:
+                    prefix = f"{k}_{phase}_{key}"
+                    metrics[prefix + "_mean"] = statistics.mean(values)
+                    metrics[prefix + "_p95"] = values[math.ceil(0.95 * len(values)) - 1]
+                    metrics[prefix + "_max"] = values[-1]
+    failures = []
+    if not (
+        src["packets"] == src["pubacks"] == recv["received"]
+        and src["samples"] == recv["samples_received"]
+        and src["payload_bytes"] == recv["received_bytes"]
+        and src["stream_sha256"] == recv["stream_sha256"]
+        and src["meters"] == recv["complete_meters"]
+        and not recv["invalid"]
+    ):
+        failures.append("Delivery or ordered sample hash mismatch")
+    if recv["clock_negative"]:
+        failures.append("Negative age, check clock synchronization")
+    for role in ("platform", "generator", "receiver", "publisher"):
+        if not metrics.get(f"{role}_all_ticks"):
+            failures.append(f"No {role} samples")
+    if not any(k.endswith("_all_broker_cpu_pct_mean") for k in metrics):
+        failures.append("Missing broker resources")
+    if hi > lo and src["peak_connected"] != src["meters"]:
+        failures.append("Fleet size never reached")
+    return metrics, failures
+
+
+def aggregate(root, plan, results):
+    rows = [dict(**t, **results.get(t["case"], {"status": "pending"})) for t in plan]
+    table(root / "summary.csv", rows)
+    groups = []
+    for n, mode in sorted({(t["meters"], t["mode"]) for t in plan}):
+        matched = [r for r in rows if r["mode"] == mode and r["meters"] == n]
+        good = [r for r in matched if r["status"] == "ok"]
+        info = {
+            "meters": n,
+            "mode": mode,
+            "planned": len(matched),
+            "ok": len(good),
+            "failed": sum(r["status"] == "failed" for r in matched),
+        }
+        keys = sorted(
+            {
+                k
+                for r in good
+                for k in r
+                if k.endswith(("_p99_ms", "_mean"))
+                or k
+                in (
+                    "packets",
+                    "samples",
+                    "payload_bytes",
+                    "publish_rate_s",
+                    "duplicates",
+                    "elapsed_s",
+                )
+            }
+        )
+        for key in keys:
+            v = [r[key] for r in good if r.get(key) is not None]
+            if v:
+                info[key + "_median"] = statistics.median(v)
+                info[key + "_stdev"] = statistics.stdev(v) if len(v) > 1 else None
+        groups.append(info)
+    table(root / "comparison.csv", groups)
+
+
+def execute(a):
+    cases = json.loads((a.resume / "plan.json").read_text()) if a.resume else plan(a)
+    if not cases or any(not re.fullmatch(r"[a-z0-9_]+", c["case"]) for c in cases):
+        raise ValueError("Invalid campaign plan")
+    if a.resume and (a.resume / "manifest.json").is_file():
+        saved = json.loads((a.resume / "manifest.json").read_text())
+        a.pause = saved["pause"]
+    if a.plan:
+        for t in cases:
+            print(t)
+        print(
+            f"{len(cases)} runs, about {sum(t['seconds'] / t['speed'] + t['ramp'] + 1 for t in cases) + max(0, len(cases) - 1) * a.pause:.0f} seconds including pauses, plus setup and drain"
+        )
+        return 0
+    root = (
+        a.resume.resolve()
+        if a.resume
+        else RUNS
+        / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ_") + secrets.token_hex(3))
+    )
+    if not a.resume:
+        root.mkdir(parents=True, exist_ok=False)
+        save(root / "plan.json", cases)
+    print(f"Campaign {root}", flush=True)
+    results = {}
+    for t in cases:
+        previous = root / t["case"] / "result.json"
+        if previous.is_file():
+            results[t["case"]] = json.loads(previous.read_text())
+    aggregate(root, cases, results)
+    try:
+        local = provision()
+        info = (
+            local
+            if a.platform == "local"
+            else json.loads(sp.check_output(remote(a, "build"), timeout=340, text=True))
+        )
+        if info["code"] != local["code"]:
+            raise ValueError("Check out the same code on both laptops")
+        broker, _ = credentials()
+        meta = {
+            "generator": local,
+            "platform": info,
+            "same_host": a.platform == "local",
+            "target": a.platform,
+            "csv_sha256": hashlib.sha256(DATA.read_bytes()).hexdigest(),
+            "broker": broker,
+            "pause": a.pause,
+            "gomaxprocs": os.getenv("GOMAXPROCS", "default"),
+        }
+        if (root / "manifest.json").exists() and json.loads(
+            (root / "manifest.json").read_text()
+        ) != meta:
+            raise ValueError(
+                "Cannot resume with different code, data, hosts or settings"
+            )
+        save(root / "manifest.json", meta)
+    except Exception:
+        (root / "setup-error.log").write_text(traceback.format_exc())
+        raise
+    before = False
+    for i, case in enumerate(cases, 1):
+        key = case["case"]
+        if results.get(key, {}).get("status") == "ok":
+            continue
+        if before:
+            time.sleep(a.pause)
+        before = True
+        folder = root / key
+        folder.mkdir(exist_ok=True)
+        path = folder / ("attempt_" + secrets.token_hex(4))
+        path.mkdir()
+        result = {"status": "failed", "attempt": path.name}
+        print(f"[{i}/{len(cases)}] {key}", flush=True)
+        try:
+            run_case(a, case, path)
+            metrics, failed = analyse(case, path)
+            result.update(metrics)
+            for other in cases:
+                prior = results.get(other["case"], {})
+                if (
+                    prior.get("status") == "ok"
+                    and case["meters"] == other["meters"]
+                    and case["rep"] == other["rep"]
+                    and case["mode"] != "interval"
+                    and other["mode"] != "interval"
+                    and prior["stream_sha256"] != metrics["stream_sha256"]
+                ):
+                    failed.append("Power signal changed between policies")
+            if failed:
+                raise RuntimeError(", ".join(failed))
+            result["status"] = "ok"
+        except (Exception, KeyboardInterrupt) as e:
+            result["error"] = str(e) or type(e).__name__
+            (path / "error.log").write_text(traceback.format_exc())
+            if isinstance(e, KeyboardInterrupt):
+                raise
+        finally:
+            save(path / "result.json", result)
+            save(folder / "result.json", result)
+            results[key] = result
+            aggregate(root, cases, results)
+            print(result["status"], result.get("error", ""), flush=True)
+    return int(any(r["status"] != "ok" for r in results.values()))
+
+
+if __name__ == "__main__":
+    os.chdir(BASE)
+    sys.exit(execute(args()))
