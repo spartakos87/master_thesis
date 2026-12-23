@@ -12,6 +12,8 @@ The [Shelly experiment](journal/SHELLY.md) uses quarter-hour energy readings and
 
 ### Virtual meter fleet
 
+The [parallel Go replay](journal/replay/README.md) runs one independently timed publisher and MQTT connection per virtual meter. It reads measured 15-minute energy blocks and can generate synthetic 1 Hz traffic for load tests. The guide includes CPU checks and a broker run with 10,000 simultaneous connections.
+
 Run `python3 journal/simulate_meters.py --meters 77 --three-phase 20` to compare four reporting policies on the same simulated 1 Hz input. The [simulator guide](journal/SIMULATOR.md) covers MQTT verification, variable packet sizes, and trace export for the benchmark.
 
 ## About This Work
