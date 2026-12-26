@@ -6,6 +6,8 @@ This directory contains a local, instrumented implementation alongside the [orig
 
 ## Virtual meters
 
+Η [μελέτη E1–E8](replay/STUDY.md) συνδέει τον generator σε Go με Pulsar, Flink και PostgreSQL. Περιλαμβάνει έλεγχο ανά συσκευή, προβλέψεις πόρων, Redis, παρακολούθηση AoI και επιλεκτική σύνοψη δεκαλέπτου. Δες τους [ελέγχους και τα αποτελέσματα](evidence/replay/STUDY.md).
+
 Για [αυτοματοποιημένα πειράματα με δύο laptop](replay/CAMPAIGNS.md) η εντολή `bash journal/replay/lan.sh suite` συντονίζει μέσω SSH τις επαναλήψεις, ελέγχει την παραλαβή στο MQTT και επιστρέφει τα στατιστικά και των δύο μηχανημάτων στο laptop του generator.
 
 Για εκτέλεση του generator σε **ξεχωριστό laptop**, δες τις [εντολές ανά μηχάνημα](replay/LAN.md) με έλεγχο σύνδεσης, αμοιβαίο TLS και ξεχωριστή μέτρηση χρόνου μέχρι το PUBACK.

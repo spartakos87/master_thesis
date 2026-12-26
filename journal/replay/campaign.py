@@ -19,6 +19,7 @@ import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 
+from controller import ARMS
 from watch import BASE, FLEET, RUNS, Resources, credentials, provision
 
 DATA = BASE.parent / "data/hourly/Shelly_intervals.csv"
@@ -27,6 +28,15 @@ SUITES = {
     "smoke": ([4], ["raw", "micro", "hybrid", "batch", "interval"], 1, 1800, 1, 300),
     "pilot": ([100, 1000], ["raw", "micro", "hybrid"], 1, 180, 30, 1),
     "full": ([1000, 5000, 10000], ["raw", "micro", "hybrid", "batch"], 5, 1800, 600, 1),
+}
+
+
+STUDIES = {
+    "smoke": ([4], list(ARMS), 1, 7200, 1, 300),
+    "pilot": ([100], list(ARMS), 1, 3600, 120, 1),
+    "calibration": ([100, 1000], ["E1", "E2"], 2, 600, 120, 1),
+    "full": ([1000, 5000, 10000], list(ARMS), 5, 7200, 600, 1),
+    "accuracy": ([10], list(ARMS), 1, 10800, 60, 1),
 }
 
 
@@ -41,7 +51,22 @@ def args(argv=None):
         help="checkout on the broker host, relative to home or absolute",
     )
     p.add_argument("--remote-python", default="python3")
-    p.add_argument("--profile", choices=SUITES, default="smoke")
+    p.add_argument("--profile", choices=STUDIES, default="smoke")
+    p.add_argument("--study", action="store_true")
+    p.add_argument("--holdout", action="store_true")
+    p.add_argument("--arms", nargs="+", choices=ARMS)
+    p.add_argument(
+        "--capacity", type=float, help="Ingress ceiling messages/s, 0 to disable"
+    )
+    p.add_argument("--cpu-limit", type=float, default=80)
+    p.add_argument("--ram-limit", type=float, default=85)
+    p.add_argument("--backlog-limit", type=int, default=2000)
+    p.add_argument("--summary-fraction", type=float, default=0.25)
+    p.add_argument("--max-age", type=int, default=45)
+    p.add_argument("--deadline-ms", type=int, default=5000)
+    p.add_argument(
+        "--model", default="ewma", help="ewma or path to calibrated model JSON"
+    )
     p.add_argument("--sizes", type=int, nargs="+")
     p.add_argument("--modes", nargs="+", choices=SUITES["smoke"][1])
     p.add_argument("--reps", type=int)
@@ -61,6 +86,18 @@ def args(argv=None):
         p.error("Use nonnegative seed and pause")
     if not a.platform and not a.plan:
         p.error("Supply --platform user@host or --platform local")
+    if (a.study and a.modes) or (not a.study and (a.arms or a.profile not in SUITES)):
+        p.error("Use study --arms or suite --modes")
+    if not (
+        0 < a.cpu_limit <= 100
+        and 0 < a.ram_limit <= 100
+        and 0 <= a.summary_fraction < 1
+        and a.max_age > 0
+        and a.deadline_ms > 0
+        and a.backlog_limit > 0
+        and (a.capacity is None or 0 <= a.capacity <= 1e9)
+    ):
+        p.error("Invalid resource limits")
     return a
 
 
@@ -68,7 +105,15 @@ def plan(a):
     s, m, r, d, ramp, v = [
         val if val is not None else default
         for val, default in zip(
-            (a.sizes, a.modes, a.reps, a.seconds, a.ramp, a.speed), SUITES[a.profile]
+            (
+                a.sizes,
+                a.arms if a.study else a.modes,
+                a.reps,
+                a.seconds,
+                a.ramp,
+                a.speed,
+            ),
+            (STUDIES if a.study else SUITES)[a.profile],
         )
     ]
     if not (
@@ -85,6 +130,10 @@ def plan(a):
         raise ValueError(
             "batch needs multiples of 600 seconds, interval multiples of 900"
         )
+    if a.study and d % 600:
+        raise ValueError("Study duration must be a multiple of 600 seconds")
+    if a.study and a.model != "ewma" and v != 1:
+        raise ValueError("Trained models require speed 1")
     out = []
     for rep in range(1, r + 1):
         block = [
@@ -103,6 +152,31 @@ def plan(a):
         random.Random(a.seed + rep - 1).shuffle(block)
         for t in block:
             t["case"] = f"{len(out) + 1:03d}_{t['mode']}_{t['meters']}_r{rep:02d}"
+            if a.study:
+                arm = t["mode"]
+                capacity = (
+                    a.capacity
+                    if a.capacity is not None
+                    else (1 if a.profile == "smoke" else 0)
+                )
+                model = (
+                    "ewma"
+                    if a.model == "ewma"
+                    else hashlib.sha256(Path(a.model).read_bytes()).hexdigest()
+                )
+                t.update(
+                    arm=arm,
+                    holdout=a.holdout or a.profile == "accuracy",
+                    mode=ARMS[arm],
+                    capacity=capacity,
+                    model=model,
+                    cpu_limit=a.cpu_limit,
+                    ram_limit=a.ram_limit,
+                    backlog_limit=a.backlog_limit,
+                    max_age=a.max_age,
+                    deadline_ms=a.deadline_ms,
+                    summary_fraction=a.summary_fraction,
+                )
             out.append(t)
     return out
 
@@ -191,6 +265,10 @@ def run_case(a, case, path):
         "-speed",
         str(case["speed"]),
     ]
+    setup = []
+    if "arm" in case:
+        flags.extend(["-arm", case["arm"]])
+        setup = ["--study", json.dumps(dict(**case, run=run), separators=(",", ":"))]
     watcher = publisher = reader = None
     problems = []
     ready = threading.Event()
@@ -200,7 +278,7 @@ def run_case(a, case, path):
     ):
         try:
             watcher = sp.Popen(
-                remote(a, "observe", *flags),
+                remote(a, "observe", *setup, *flags),
                 text=True,
                 stdin=sp.PIPE,
                 stdout=sp.PIPE,
@@ -212,7 +290,7 @@ def run_case(a, case, path):
                 daemon=True,
             )
             reader.start()
-            if not ready.wait(50):
+            if not ready.wait(220 if setup else 50):
                 raise TimeoutError("Subscriber setup timed out")
             if problems:
                 raise RuntimeError(problems)
@@ -228,6 +306,8 @@ def run_case(a, case, path):
                 "-stats-dir",
                 str(path),
             ]
+            if case.get("holdout"):
+                cmd.append("-holdout")
             deadline = (
                 time.monotonic() + case["ramp"] + case["seconds"] / case["speed"] + 90
             )
@@ -255,7 +335,7 @@ def run_case(a, case, path):
             source = json.loads((path / "summary.json").read_text())
             print(source["packets"], file=watcher.stdin, flush=True)
             watcher.stdin.close()
-            if watcher.wait(timeout=55):
+            if watcher.wait(timeout=140 if setup else 55):
                 raise RuntimeError("Collector failed, see platform.log")
             reader.join(5)
             if problems or reader.is_alive():
@@ -376,7 +456,12 @@ def analyse(case, path):
         src["packets"] == src["pubacks"] == recv["received"]
         and src["samples"] == recv["samples_received"]
         and src["payload_bytes"] == recv["received_bytes"]
-        and src["stream_sha256"] == recv["stream_sha256"]
+        and src["wire_sha256"] == recv["wire_sha256"]
+        and src["summarized_samples"] == recv["summarized_samples"]
+        and (
+            (src["summarized_samples"] > 0 and case.get("arm") == "E8")
+            or src["stream_sha256"] == recv.get("stream_sha256")
+        )
         and src["meters"] == recv["complete_meters"]
         and not recv["invalid"]
     ):
@@ -390,6 +475,11 @@ def analyse(case, path):
         failures.append("Missing broker resources")
     if hi > lo and src["peak_connected"] != src["meters"]:
         failures.append("Fleet size never reached")
+    if "arm" in case:
+        from study_analysis import score
+
+        extra = score(case, src, events, path, failures)
+        metrics.update(extra)
     return metrics, failures
 
 
@@ -397,8 +487,10 @@ def aggregate(root, plan, results):
     rows = [dict(**t, **results.get(t["case"], {"status": "pending"})) for t in plan]
     table(root / "summary.csv", rows)
     groups = []
-    for n, mode in sorted({(t["meters"], t["mode"]) for t in plan}):
-        matched = [r for r in rows if r["mode"] == mode and r["meters"] == n]
+    for n, mode in sorted({(t["meters"], t.get("arm", t["mode"])) for t in plan}):
+        matched = [
+            r for r in rows if r.get("arm", r["mode"]) == mode and r["meters"] == n
+        ]
         good = [r for r in matched if r["status"] == "ok"]
         info = {
             "meters": n,
@@ -413,6 +505,7 @@ def aggregate(root, plan, results):
                 for r in good
                 for k in r
                 if k.endswith(("_p99_ms", "_mean"))
+                or k.startswith("resource_mae_")
                 or k
                 in (
                     "packets",
@@ -421,6 +514,24 @@ def aggregate(root, plan, results):
                     "publish_rate_s",
                     "duplicates",
                     "elapsed_s",
+                    "commands",
+                    "total_json_bytes",
+                    "forecast_deadline_miss_ratio",
+                    "summary_savings_fraction",
+                    "raw_peak_coverage",
+                    "heldout_aligned_mae_wh",
+                    "heldout_aligned_rmse_wh",
+                    "summarized_samples",
+                    "raw_coverage",
+                    "avoided_payload_bytes",
+                    "deadline_miss_ratio",
+                    "mae_wh",
+                    "rmse_wh",
+                    "control_bytes",
+                    "committed",
+                    "age_violation_ratio",
+                    "policy_meters",
+                    "summary_windows",
                 )
             }
         )
@@ -435,7 +546,7 @@ def aggregate(root, plan, results):
 
 def execute(a):
     cases = json.loads((a.resume / "plan.json").read_text()) if a.resume else plan(a)
-    if not cases or any(not re.fullmatch(r"[a-z0-9_]+", c["case"]) for c in cases):
+    if not cases or any(not re.fullmatch(r"[a-zA-Z0-9_]+", c["case"]) for c in cases):
         raise ValueError("Invalid campaign plan")
     if a.resume and (a.resume / "manifest.json").is_file():
         saved = json.loads((a.resume / "manifest.json").read_text())
@@ -465,6 +576,12 @@ def execute(a):
     aggregate(root, cases, results)
     try:
         local = provision()
+        required = {t.get("model", "ewma") for t in cases} - {"ewma"}
+        if required:
+            raw = Path(a.model).read_bytes()
+            if required != {hashlib.sha256(raw).hexdigest()}:
+                raise ValueError("Supply the original --model on resume")
+            sp.run(remote(a, "install"), input=raw, check=True, timeout=60)
         info = (
             local
             if a.platform == "local"

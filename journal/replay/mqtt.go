@@ -103,6 +103,15 @@ func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, 
 	if err := token.Error(); err != nil {
 		return fmt.Errorf("CONNECT: %w", err)
 	}
+	if c.mode == "adaptive" {
+		box, err := c.subscribe(client, name)
+		if err != nil {
+			client.Disconnect(0)
+			return err
+		}
+		p.box = box
+		p.clock = ctx
+	}
 	g.links.enter()
 	defer g.links.leave()
 	defer client.Disconnect(100)

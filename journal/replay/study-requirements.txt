@@ -1,0 +1,7 @@
+psutil>=5.9,<8
+paho-mqtt==2.1.0
+pulsar-client==3.8.0
+psycopg[binary]==3.2.9
+redis==5.2.1
+lightgbm==4.6.0
+numpy>=1.26,<3

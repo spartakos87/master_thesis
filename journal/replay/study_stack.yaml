@@ -1,0 +1,47 @@
+name: meter-study
+x-flink: &flink
+  image: meter-study-flink:1.17.2
+  network_mode: service:pulsar
+  environment:
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: pulsar
+      taskmanager.host: pulsar
+      rest.bind-address: 0.0.0.0
+      rest.address: pulsar
+      jobmanager.memory.process.size: 1400m
+      taskmanager.memory.process.size: 2400m
+      taskmanager.numberOfTaskSlots: 2
+      parallelism.default: 1
+services:
+  pulsar:
+    image: apachepulsar/pulsar:4.0.4
+    command: ["bin/pulsar", "standalone", "--advertised-address", "127.0.0.1", "--no-functions-worker"]
+    environment:
+      PULSAR_MEM: "-Xms512m -Xmx1536m -XX:MaxDirectMemorySize=1536m"
+    ports:
+      - "127.0.0.1:6650:6650"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+  jobmanager:
+    <<: *flink
+    build:
+      context: ..
+      target: fleet
+    command: jobmanager
+  taskmanager:
+    <<: *flink
+    command: taskmanager
+    depends_on: [jobmanager]
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:26379:6379"]
+  postgres:
+    image: postgres:16.9-bookworm
+    environment:
+      POSTGRES_PASSWORD: ${STUDY_PASSWORD:?use lan.sh stack}
+      POSTGRES_USER: journal
+    ports: ["127.0.0.1:25432:5432"]
+    volumes: [results:/var/lib/postgresql/data]
+volumes:
+  results:

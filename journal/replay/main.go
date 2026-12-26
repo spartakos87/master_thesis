@@ -20,12 +20,12 @@ import (
 )
 
 type config struct {
-	run, broker, mode, statsDir string
-	meters, first, chunk        int
-	seed                        uint64
-	duration, ramp              time.Duration
-	speed, jump                 float64
-	tlsConfig                   *tls.Config
+	run, broker, mode, statsDir, arm string
+	meters, first, chunk             int
+	seed                             uint64
+	duration, ramp                   time.Duration
+	speed, jump                      float64
+	tlsConfig                        *tls.Config
 }
 
 func (c config) seconds() int                         { return int(c.duration / time.Second) }
@@ -44,10 +44,20 @@ func (c config) validate() error {
 	if c.chunk < 1 || c.chunk > window || !(c.jump > 0 && c.jump <= 1e6) {
 		return fmt.Errorf("chunk must be 1..600 and jump-w must be positive and finite up to 1e6")
 	}
+	if c.arm != "" {
+		required := map[string]string{"E1": "raw", "E2": "micro", "E3": "batch", "E4": "adaptive", "E5": "adaptive", "E6": "adaptive", "E7": "adaptive", "E8": "adaptive"}
+		if required[c.arm] != c.mode || c.seconds()%window != 0 {
+			return fmt.Errorf("invalid arm, mode or incomplete ten-minute window")
+		}
+	}
 	switch c.mode {
 	case "interval":
 		if c.seconds()%quarter != 0 {
 			return fmt.Errorf("interval needs complete 15m slots")
+		}
+	case "adaptive":
+		if c.arm == "" {
+			return fmt.Errorf("adaptive requires E4..E8")
 		}
 	case "batch":
 		if c.seconds()%window != 0 {
@@ -68,7 +78,9 @@ func (c config) validate() error {
 
 type meterStats struct {
 	packets, samples, bytes, acks int
-	digest                        [32]byte
+	digest, wire                  [32]byte
+	windows                       []reference
+	summarized                    int
 	dispatch, puback              delays
 }
 
@@ -95,6 +107,9 @@ func (d *delays) merge(m delays) {
 }
 
 type report struct {
+	Wire       string `json:"wire_sha256"`
+	Summarized int    `json:"summarized_samples"`
+
 	StartMS     int64          `json:"start_ms"`
 	EndMS       int64          `json:"end_ms"`
 	DispatchMS  map[string]any `json:"dispatch_ms_ceil,omitempty"`
@@ -175,11 +190,14 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 		Seconds: c.seconds(), Ramp: c.ramp.String(), Speed: c.speed, Chunk: c.chunk, Jump: c.jump, Blocks: len(days),
 		Connections: g.links.peak.Load(), Pending: g.pending.peak.Load(), Elapsed: end.Sub(start).Seconds()}
 	h := sha256.New()
+	wire := sha256.New()
 	dispatch := delays{hist: make(map[int64]int)}
 	puback := delays{hist: make(map[int64]int)}
 	for i, m := range stats {
 		fmt.Fprintf(h, "%d:", c.first+i)
 		h.Write(m.digest[:])
+		wire.Write(m.wire[:])
+		out.Summarized += m.summarized
 		out.Samples += m.samples
 		out.Packets += m.packets
 		out.Bytes += m.bytes
@@ -187,6 +205,7 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 		dispatch.merge(m.dispatch)
 		puback.merge(m.puback)
 	}
+	out.Wire = fmt.Sprintf("%x", wire.Sum(nil))
 	out.Digest = fmt.Sprintf("%x", h.Sum(nil))
 	if out.MQTT {
 		if out.Packets != out.Acks {
@@ -209,6 +228,7 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 
 func run() error {
 	c := config{run: rand.Text()[:10]}
+	holdout := flag.Bool("holdout", false, "use only complete blocks from the chronological test split")
 	file := flag.String("csv", "../data/hourly/Shelly_intervals.csv", "canonical chronological interval CSV")
 	flag.StringVar(&c.broker, "broker", "", "test MQTT tcp://host:port or ssl://host:port (empty: unpaced offline)")
 	flag.IntVar(&c.meters, "meters", 100, "independent meters and, for MQTT, publisher connections")
@@ -217,6 +237,7 @@ func run() error {
 	flag.DurationVar(&c.duration, "duration", 15*time.Minute, "event time per meter, up to 24h")
 	flag.DurationVar(&c.ramp, "ramp", 10*time.Second, "random connection spread in wall time")
 	flag.Float64Var(&c.speed, "speed", 1, "MQTT time multiplier, 1 for real-time replay")
+	flag.StringVar(&c.arm, "arm", "", "study arm E1..E8")
 	flag.StringVar(&c.mode, "mode", "raw", "raw, micro, hybrid, batch (synthetic W) or interval (recorded Wh)")
 	flag.IntVar(&c.chunk, "chunk", 60, "micro/hybrid maximum samples per packet")
 	flag.Float64Var(&c.jump, "jump-w", 500, "hybrid immediate flush threshold in W")
@@ -236,7 +257,7 @@ func run() error {
 		}
 		return observe(c, os.Stdin, os.Stdout)
 	}
-	days, err := loadDays(*file)
+	days, err := loadCohort(*file, *holdout)
 	if err != nil {
 		return err
 	}

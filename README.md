@@ -12,6 +12,8 @@ The [Shelly experiment](journal/SHELLY.md) uses quarter-hour energy readings and
 
 ### Virtual meter fleet
 
+Use the [E1–E8 two-laptop guide](journal/replay/STUDY.md) to run adaptive MQTT reporting with Pulsar, Flink, Redis and PostgreSQL. E8 switches selected meters to a ten-minute mean, sample standard deviation and count under severe pressure. The [validation notes](journal/evidence/replay/STUDY.md) separate delivery checks from the forecasting experiment on recorded Shelly data.
+
 The [parallel Go replay](journal/replay/README.md) runs one independently timed publisher and MQTT connection per virtual meter. It reads measured 15-minute energy blocks and can generate synthetic 1 Hz traffic for load tests. The guide includes CPU checks and a broker run with 10,000 simultaneous connections.
 
 Run `python3 journal/simulate_meters.py --meters 77 --three-phase 20` to compare four reporting policies on the same simulated 1 Hz input. The [simulator guide](journal/SIMULATOR.md) covers MQTT verification, variable packet sizes, and trace export for the benchmark.

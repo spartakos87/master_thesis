@@ -1,0 +1,97 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"hash"
+	"math"
+	"sync/atomic"
+	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+)
+
+// Per-connection inbox. The MQTT callback never mutates a buffer being sent.
+type policy struct {
+	Version  int64 `json:"version"`
+	Interval int   `json:"interval"`
+	Summary  bool  `json:"summary"`
+	Expires  int64 `json:"expires_ms"`
+}
+type inbox struct{ latest atomic.Pointer[policy] }
+
+func (b *inbox) accept(arm string, body []byte, now int64) {
+	var p policy
+	if json.Unmarshal(body, &p) != nil || p.Version < 1 || p.Expires <= now || (p.Summary && (arm != "E8" || p.Interval != window)) {
+		return
+	}
+	switch p.Interval {
+	case 1, 10, 30, 60:
+	case window:
+		if !p.Summary {
+			return
+		}
+	default:
+		return
+	}
+	for {
+		prev := b.latest.Load()
+		if prev != nil && prev.Version >= p.Version {
+			return
+		}
+		if b.latest.CompareAndSwap(prev, &p) {
+			return
+		}
+	}
+}
+func (b *inbox) current(now int64) policy {
+	if b != nil {
+		if p := b.latest.Load(); p != nil && p.Expires > now {
+			return *p
+		}
+	}
+	return policy{Interval: 1}
+}
+func (c config) subscribe(client mqtt.Client, name string) (*inbox, error) {
+	b := new(inbox)
+	sub := client.Subscribe("research/control/v1/"+c.run+"/"+name, 1,
+		func(_ mqtt.Client, m mqtt.Message) { b.accept(c.arm, m.Payload(), time.Now().UnixMilli()) })
+	if !sub.WaitTimeout(timeout) {
+		return nil, fmt.Errorf("control subscription timeout")
+	}
+	return b, sub.Error()
+}
+
+type moments struct {
+	N    int     `json:"n"`
+	Mean float64 `json:"mean_w"`
+	SD   float64 `json:"sd_w"`
+}
+type reference struct {
+	moments
+	peak                 float64
+	at                   int64
+	summarized           bool
+	fullBytes, wireBytes int
+}
+
+func (r *reference) add(v float64) {
+	r.N++
+	diff := v - r.Mean
+	r.Mean += diff / float64(r.N)
+	r.SD += diff * (v - r.Mean)
+	r.peak = max(r.peak, v)
+}
+func (r *reference) finish(t int64) {
+	r.at = t
+	r.SD = math.Sqrt(max(0, r.SD) / float64(r.N-1))
+}
+func recordWire(h hash.Hash, body []byte) {
+	var n [8]byte
+	binary.LittleEndian.PutUint64(n[:], uint64(len(body)))
+	h.Write(n[:])
+	h.Write(body)
+}
+func newDigest() hash.Hash { return sha256.New() }

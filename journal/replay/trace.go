@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/csv"
@@ -23,7 +24,8 @@ const (
 // None of the recorded forecasts or held-out labels enters a generated stream.
 type day [96]float64
 
-func loadDays(path string) ([]day, error) {
+func loadDays(path string) ([]day, error) { return loadCohort(path, false) }
+func loadCohort(path string, holdout bool) ([]day, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -50,7 +52,11 @@ func loadDays(path string) ([]day, error) {
 	var prev time.Time
 	lastSeg, lastPos := 0, 0
 	rows = rows[1:]
-	for i, row := range rows[:len(rows)*3/5] {
+	limit := len(rows) * 3 / 5
+	if holdout {
+		limit = len(rows)
+	}
+	for i, row := range rows[:limit] {
 		seg, e1 := strconv.Atoi(row[cols["segment"]])
 		pos, e2 := strconv.Atoi(row[cols["position"]])
 		t, e3 := time.Parse(time.RFC3339, row[cols["interval_end_utc"]])
@@ -68,12 +74,12 @@ func loadDays(path string) ([]day, error) {
 		}
 		lastSeg, lastPos, prev = seg, pos, t
 		block[(pos-1)%len(block)] = wh
-		if pos%len(block) == 0 {
+		if pos%len(block) == 0 && (!holdout || i+1-len(block) >= len(rows)*4/5) {
 			days = append(days, block)
 		}
 	}
 	if len(days) == 0 {
-		return nil, fmt.Errorf("no complete 96-slot training block")
+		return nil, fmt.Errorf("no complete 96-slot block in selected cohort")
 	}
 	return days, nil
 }
@@ -99,6 +105,10 @@ func shape(r *rand.Rand, wh float64) [30]float64 {
 }
 
 type packet struct {
+	Summary   *moments `json:"summary,omitempty"`
+	Policy    int64    `json:"policy,omitempty"`
+	Reporting int      `json:"reporting_s,omitempty"`
+
 	Version   int       `json:"v"`
 	Run       string    `json:"run"`
 	Meter     string    `json:"meter"`
@@ -119,6 +129,8 @@ type plan struct {
 	phase time.Duration
 	wh    []float64
 	rng   *rand.Rand
+	box   *inbox
+	clock context.Context
 }
 
 func (c config) plan(days []day, id int) plan {
@@ -137,7 +149,7 @@ func (c config) plan(days []day, id int) plan {
 	if c.mode == "interval" {
 		period = quarter * time.Second
 	}
-	return plan{join, c.scaled(time.Duration(timing.Int64N(int64(period)))), d[start : start+count], r}
+	return plan{join: join, phase: c.scaled(time.Duration(timing.Int64N(int64(period)))), wh: d[start : start+count], rng: r}
 }
 
 type emitFunc func(time.Time, []byte) error
@@ -155,8 +167,26 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		pkt.Synthetic = false // Replayed Wh values. The device and timing are virtual.
 	}
 	var powers [30]float64
+	wire := newDigest()
+	var ref reference
+	var active policy
 	var last float64
 	for sec := 0; sec < c.seconds(); sec += period {
+		chunk := c.chunk
+		if c.mode == "adaptive" {
+			if p.clock != nil {
+				if err := waitUntil(p.clock, origin.Add(c.scaled(time.Duration(sec)*time.Second))); err != nil {
+					return err
+				}
+			}
+			next := p.box.current(time.Now().UnixMilli())
+			// Never switch representation part-way through an event-time window.
+			if sec%window == 0 || (!active.Summary && !next.Summary) {
+				active = next
+			}
+			chunk = active.Interval
+			pkt.Policy, pkt.Reporting = active.Version, active.Interval
+		}
 		var v float64
 		if c.mode == "interval" {
 			v = p.wh[sec/quarter]
@@ -171,10 +201,13 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		binary.LittleEndian.PutUint64(buf[:], math.Float64bits(v))
 		h.Write(buf[:])
 		m.samples++
+		if c.arm != "" {
+			ref.add(v)
+		}
 		jump := c.mode == "hybrid" && sec > 0 && math.Abs(v-last) >= c.jump
 		last = v
 		if c.mode != "interval" && c.mode != "raw" && (sec+1)%window != 0 && sec+1 < c.seconds() &&
-			(c.mode == "batch" || (len(pkt.Power) < c.chunk && !jump)) {
+			(c.mode == "batch" || (len(pkt.Power) < chunk && !jump)) {
 			continue
 		}
 		pkt.Start = logicalStart + sec
@@ -187,6 +220,23 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		if c.mode == "batch" {
 			due = due.Add(c.scaled(time.Second))
 		}
+		if c.arm != "" && (sec+1)%window == 0 {
+			ref.finish(pkt.Latest)
+			if active.Summary {
+				if len(pkt.Power) != window {
+					return fmt.Errorf("partial edge summary")
+				}
+				full, err := json.Marshal(pkt)
+				if err != nil {
+					return err
+				}
+				ref.fullBytes = len(full)
+				ref.summarized = true
+				pkt.Power = nil
+				pkt.Summary = &ref.moments
+				m.summarized += ref.N
+			}
+		}
 		body, err := json.Marshal(pkt)
 		if err != nil {
 			return err
@@ -194,10 +244,23 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		if err = emit(due, body); err != nil {
 			return err
 		}
+		recordWire(wire, body)
+		if c.arm != "" {
+			ref.wireBytes += len(body)
+			if (sec+1)%window == 0 {
+				if !ref.summarized {
+					ref.fullBytes = ref.wireBytes
+				}
+				m.windows = append(m.windows, ref)
+				ref = reference{}
+				pkt.Summary = nil
+			}
+		}
 		m.packets++
 		m.bytes += len(body)
 		pkt.Power = pkt.Power[:0]
 	}
 	copy(m.digest[:], h.Sum(nil))
+	copy(m.wire[:], wire.Sum(nil))
 	return nil
 }

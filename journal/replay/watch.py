@@ -8,6 +8,7 @@ import subprocess as sp
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -36,8 +37,9 @@ def provision():
             *BASE.glob("*.go"),
             BASE / "go.mod",
             BASE / "go.sum",
-            BASE / "watch.py",
-            BASE / "campaign.py",
+            *BASE.glob("*.py"),
+            *BASE.parent.glob("flink/*.java"),
+            BASE.parent / "data/hourly/Shelly_next_hour.csv",
             BASE / "lan.sh",
         ]
     ):
@@ -154,11 +156,11 @@ def expose(metrics):
     temp.replace(VIEW)
 
 
-def watch():
+def watch(stack):
     # stdin goes to the receiver. Its stdout carries only low-volume counters.
     broker, env = credentials()
-    cmd = [str(FLEET), "-observe", "-broker", broker, *sys.argv[2:]]
-    p = sp.Popen(cmd, stdout=sp.PIPE, text=True, env=env)
+    flags = sys.argv[2:]
+    study = None
     stop = threading.Event()
     lock = threading.Lock()
     metrics = {"active": 1}
@@ -167,6 +169,8 @@ def watch():
     def emit(row):
         with lock:
             print(json.dumps(row, allow_nan=False), flush=True)
+            if row["event"] in ("forecasts", "policies"):
+                return
             metrics.update(
                 {k: v for k, v in row.items() if k not in ("event", "epoch_ms")}
             )
@@ -192,6 +196,14 @@ def watch():
             if not stop.is_set():
                 failure.append(e)
 
+    if flags[0] == "--study":
+        from stream_study import Study
+
+        study = Study(json.loads(flags[1]), emit)
+        study.start(stack)
+        flags = flags[2:]
+    cmd = [str(FLEET), "-observe", "-broker", broker, *flags]
+    p = sp.Popen(cmd, stdout=sp.PIPE, text=True, env=env)
     try:
         resources = Resources(p.pid, "platform")
         threads = [threading.Thread(target=sample, daemon=True)]
@@ -201,6 +213,8 @@ def watch():
             t.start()
         previous = (time.monotonic(), 0, 0)
         for line in p.stdout:
+            if study:
+                study.check()
             row = json.loads(line)
             if row["event"] == "receiver":
                 stamp = time.monotonic()
@@ -216,6 +230,8 @@ def watch():
             t.join(timeout=1)
         if p.wait(timeout=5):
             raise RuntimeError("Go receiver failed")
+        if study:
+            study.finish()
         if failure:
             raise RuntimeError(f"Platform sampler failed: {failure}")
     finally:
@@ -233,7 +249,13 @@ def watch():
 if __name__ == "__main__":
     if sys.argv[1] == "build":
         print(json.dumps(provision()))
+    elif sys.argv[1] == "install":
+        raw = sys.stdin.buffer.read()
+        json.loads(raw)
+        RUNS.mkdir(parents=True, exist_ok=True)
+        (RUNS / (hashlib.sha256(raw).hexdigest() + ".json")).write_bytes(raw)
     elif sys.argv[1] == "observe":
-        watch()
+        with ExitStack() as stack:
+            watch(stack)
     else:
         sys.exit("Use lan.sh suite")

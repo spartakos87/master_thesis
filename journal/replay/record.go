@@ -73,6 +73,18 @@ func (c config) writeStats(meters []meterStats, dispatch, acks delays) error {
 	if err != nil {
 		return err
 	}
+	if c.arm != "" {
+		err = saveCSV(filepath.Join(c.statsDir, "reference.csv"), []string{"meter", "window", "generated_ms", "n", "mean_w", "sd_w", "peak_w", "summary", "json_bytes", "uncompressed_json_bytes"}, func(w *csv.Writer) {
+			for i, m := range meters {
+				for j, x := range m.windows {
+					w.Write([]string{fmt.Sprintf("simgo%05d", c.first+i), strconv.Itoa(j), strconv.FormatInt(x.at, 10), strconv.Itoa(x.N), fmt.Sprint(x.Mean), fmt.Sprint(x.SD), fmt.Sprint(x.peak), strconv.FormatBool(x.summarized), strconv.Itoa(x.wireBytes), strconv.Itoa(x.fullBytes)})
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
 	return saveCSV(filepath.Join(c.statsDir, "histograms.csv"), []string{"metric", "upper_ms", "count"}, func(w *csv.Writer) {
 		for i, d := range []delays{dispatch, acks} {
 			bins := make([]int64, 0, len(d.hist))

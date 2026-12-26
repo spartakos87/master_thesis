@@ -69,6 +69,8 @@ start_broker() {
   openssl verify -CAfile "$server/ca.crt" "$server/server.crt" "$client/client.crt"
   cat > "$server/acl" <<'ACL'
 user client
+topic readwrite research/control/v1/+/+
+topic readwrite research/power/v1/+/adaptive
 topic readwrite research/power/v1/+/raw
 topic readwrite research/power/v1/+/micro
 topic readwrite research/power/v1/+/hybrid
@@ -130,6 +132,24 @@ case ${1:-} in
        else
          docker compose -f monitor/compose.yaml down
        fi ;;
+  stack|stack-down)
+       [[ -f "$lab/client/broker" ]] || fail "Start the LAN broker first."
+       mkdir -p ../runs/replay
+       [[ -f "$lab/study-password" ]] || openssl rand -hex 24 > "$lab/study-password"
+       STUDY_PASSWORD=$(cat "$lab/study-password")
+       export STUDY_PASSWORD
+       if [[ $1 == stack ]]; then
+         docker compose -f study_stack.yaml build jobmanager
+         docker compose -f study_stack.yaml up -d
+         docker compose -f study_stack.yaml cp jobmanager:/opt/fleet.jar ../runs/replay/fleet.jar
+         python3 stream_study.py
+       else
+         docker compose -f study_stack.yaml down
+       fi ;;
+  fit) shift
+       exec python3 resource_fit.py "$@" ;;
+  study) shift
+       exec python3 campaign.py --study "$@" ;;
   suite) shift
          exec python3 campaign.py "$@" ;;
   check) load_client
@@ -141,5 +161,5 @@ case ${1:-} in
        printf 'Results: %s/%s\n' "$PWD" "$out" >&2
        go build -o ../runs/replay/fleet .
        ../runs/replay/fleet "$@" -broker "$MQTT_TEST_BROKER" | tee "$out/summary.json" ;;
-  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags] | suite [campaign flags] | dashboard | dashboard-down" ;;
+  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags] | suite [campaign flags] | study [--arms E1 ... E8] | fit | stack | stack-down | dashboard | dashboard-down" ;;
 esac

@@ -2,7 +2,7 @@
   "uid": "meter-replay",
   "title": "Smart metering · MQTT receiver",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "timezone": "browser",
   "time": {
     "from": "now-15m",
@@ -321,6 +321,417 @@
           "refId": "A",
           "expr": "replay_complete_meters and on(job,instance) (time() - replay_last_update_seconds < 6)",
           "legendFormat": "Complete",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "CPU and 60 s forecast",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_cpu and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Measured",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_pred_cpu and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Predicted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Memory and 60 s forecast",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_ram and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Measured",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_pred_ram and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Predicted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Pulsar backlog",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_backlog and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Input + output",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_pred_backlog and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Predicted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Flink backpressure",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_backpressure and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Busy waiting per second",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_pred_backpressure and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Predicted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Control decisions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_commands and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Commands per tick",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_adjusted and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Adjusted meters",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "replay_applied and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Ever applied",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Telemetry and 60 s forecast",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_messages and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Arrivals/s",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_pred_messages and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Predicted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Windows stored",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_window_count and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Committed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_edge_windows and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Summaries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Latest commit age",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_latency and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Age at commit",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_pred_latency and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Predicted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Reporting policy risk",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_risk and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Pressure / limit",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Control overhead",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_control_bytes and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Policy JSON bytes",
           "datasource": {
             "type": "prometheus",
             "uid": "experiments"

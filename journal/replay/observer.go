@@ -18,16 +18,16 @@ import (
 type reception struct {
 	seq, slots int
 	latest     int64
-	hash       hash.Hash
+	hash, wire hash.Hash
 }
 
 type receiver struct {
 	sync.Mutex
-	c                                                               config
-	names                                                           map[string]int
-	seen                                                            []reception
-	packets, samples, bytes, duplicates, errors, negative, complete int
-	freshness, age                                                  delays
+	c                                                                           config
+	names                                                                       map[string]int
+	seen                                                                        []reception
+	packets, samples, bytes, duplicates, errors, negative, complete, summarized int
+	freshness, age                                                              delays
 }
 
 func newReceiver(c config) *receiver {
@@ -35,6 +35,7 @@ func newReceiver(c config) *receiver {
 	for i := range r.seen {
 		r.names[fmt.Sprintf("simgo%05d", c.first+i)] = i
 		r.seen[i].hash = sha256.New()
+		r.seen[i].wire = newDigest()
 	}
 	return r
 }
@@ -71,8 +72,16 @@ func (r *receiver) take(body []byte, now int64) {
 		values = []float64{*p.Wh}
 		step = quarter
 	}
-	if p.Seq != s.seq+1 || p.Start != logicalStart+s.slots || len(values) == 0 || p.Step != step ||
-		len(values)*step+s.slots > r.c.seconds() || p.Latest < s.latest {
+	size := len(values)
+	if v := p.Summary; v != nil {
+		if r.c.arm != "E8" || size != 0 || v.N != window || s.slots%window != 0 || v.SD < 0 || v.Mean < 0 || p.Reporting != window || p.Policy <= 0 {
+			r.errors++
+			return
+		}
+		size = v.N
+	}
+	if p.Seq != s.seq+1 || p.Start != logicalStart+s.slots || size == 0 || p.Step != step ||
+		size*step+s.slots > r.c.seconds() || p.Latest < s.latest {
 		r.errors++
 		return
 	}
@@ -83,12 +92,16 @@ func (r *receiver) take(body []byte, now int64) {
 	}
 	s.seq = p.Seq
 	s.latest = p.Latest
-	s.slots += step * len(values)
+	s.slots += step * size
+	if p.Summary != nil {
+		r.summarized += size
+	}
+	recordWire(s.wire, body)
 	if s.slots == r.c.seconds() {
 		r.complete++
 	}
 	r.packets++
-	r.samples += len(values)
+	r.samples += size
 	r.bytes += len(body)
 	// Age of the latest slot on delivery includes source delay and the two host clocks.
 	if r.c.speed == 1 {
@@ -108,12 +121,18 @@ func (r *receiver) snapshot(final bool) map[string]any {
 		"complete_meters": r.complete, "duplicates": r.duplicates, "invalid": r.errors, "clock_negative": r.negative}
 	if final {
 		h := sha256.New()
+		wire := newDigest()
 		for i, s := range r.seen {
 			fmt.Fprintf(h, "%d:", r.c.first+i)
 			h.Write(s.hash.Sum(nil))
+			wire.Write(s.wire.Sum(nil))
 		}
 		row["event"] = "result"
-		row["stream_sha256"] = fmt.Sprintf("%x", h.Sum(nil))
+		row["wire_sha256"] = fmt.Sprintf("%x", wire.Sum(nil))
+		row["summarized_samples"] = r.summarized
+		if r.summarized == 0 {
+			row["stream_sha256"] = fmt.Sprintf("%x", h.Sum(nil))
+		}
 		if r.negative == 0 && r.c.speed == 1 {
 			row["age_at_receipt_ms"] = r.freshness.percentiles()
 			row["sampled_aoi_ms"] = r.age.percentiles()

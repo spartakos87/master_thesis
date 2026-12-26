@@ -1,0 +1,461 @@
+"""Platform-side bridge and consumers. Only counters and per-window records go over SSH."""
+
+import json
+import os
+import threading
+import time
+from collections import defaultdict
+from contextlib import ExitStack
+from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+
+import paho.mqtt.client as mqtt
+import psutil
+import psycopg
+import pulsar
+import redis
+
+from controller import Forecast, Meter, choose
+from energy_live import Energy
+from watch import LAB, RUNS, credentials
+
+FLINK = "http://127.0.0.1:8081"
+ADMIN = "http://127.0.0.1:8080/admin/v2/persistent/public/default/"
+URL = "pulsar://127.0.0.1:6650"
+
+
+def now():
+    return time.time_ns() // 1_000_000
+
+
+def http(url, method="GET", body=None, hdr="application/json", timeout=8):
+    request = Request(url, data=body, method=method, headers={"Content-Type": hdr})
+    with urlopen(request, timeout=timeout) as stream:
+        return json.loads(stream.read() or b"null")
+
+
+def launch(pc, prefix, stack):
+    jar = Path(os.environ.get("STUDY_JAR", RUNS / "fleet.jar")).read_bytes()
+    ready = pc.subscribe(
+        prefix + "-ready", "health", initial_position=pulsar.InitialPosition.Earliest
+    )
+    stack.callback(ready.close)
+    body = (
+        b'--fleetBoundary\r\nContent-Disposition: form-data; name="jarfile"; filename="fleet.jar"\r\n'
+        b"Content-Type: application/java-archive\r\n\r\n"
+        + jar
+        + b"\r\n--fleetBoundary--\r\n"
+    )
+    u = http(
+        FLINK + "/jars/upload",
+        "POST",
+        body,
+        "multipart/form-data; boundary=fleetBoundary",
+        30,
+    )
+    path = FLINK + "/jars/" + Path(u["filename"]).name
+    stack.callback(http, path, "DELETE")
+    config = {
+        "entryClass": "sensor.FleetWindows",
+        "parallelism": 1,
+        "programArgsList": [URL, prefix],
+    }
+    job = (
+        FLINK
+        + "/jobs/"
+        + http(path + "/run", "POST", json.dumps(config).encode(), timeout=60)["jobid"]
+    )
+
+    def cancel():
+        if http(job)["state"] not in ("FAILED", "CANCELED", "FINISHED"):
+            http(job + "?mode=cancel", "PATCH")
+
+    stack.callback(cancel)
+    for _ in range(90):
+        try:
+            msg = ready.receive(timeout_millis=1000)
+            ready.acknowledge(msg)
+            return job
+        except pulsar.Timeout:
+            if http(job)["state"] in ("CANCELED", "FAILED", "FAILING"):
+                raise RuntimeError(str(http(job + "/exceptions"))[:2000])
+    raise TimeoutError("Flink did not subscribe")
+
+
+def database():
+    if "STUDY_DB_URI" in os.environ:
+        db = psycopg.connect(
+            os.environ["STUDY_DB_URI"], connect_timeout=8, autocommit=True
+        )
+    else:
+        db = psycopg.connect(
+            host="127.0.0.1",
+            port=25432,
+            user="journal",
+            dbname="journal",
+            password=(LAB / "study-password").read_text().strip(),
+            connect_timeout=8,
+            autocommit=True,
+        )
+    db.execute("""CREATE TABLE IF NOT EXISTS meter_windows(
+        run_id text, meter text, bucket integer, arm text, end_sample_ms bigint,
+        n integer, mean_w float8, sd_w float8, peak_w float8, summary boolean,
+        energy_wh float8, prediction_wh float8, inference_ms float8,
+        PRIMARY KEY(run_id,meter,bucket))""")
+    return db
+
+
+class Study:
+    def __init__(self, c, emit):
+        self.c = c
+        self.emit = emit
+        self.run = c["run"]
+        self.name = "fleet-" + self.run
+        self.prefix = "persistent://public/default/" + self.name
+        self.meters = defaultdict(Meter)
+        self.lock = threading.Lock()
+        self.stopping = threading.Event()
+        self.connected = threading.Event()
+        self.failed = []
+        self.received = self.forwarded = self.windows = self.latency = (
+            self.command_bytes
+        ) = 0
+        self.threads = []
+        self.energy = Energy()
+        model = c["model"]
+        self.forecast = Forecast(None if model == "ewma" else RUNS / (model + ".json"))
+        self.compressed = 0
+        self.job = None
+
+    def start(self, stack: ExitStack):
+        self.db = database()
+        stack.callback(self.db.close)
+        self.cache = redis.Redis(host="127.0.0.1", port=26379, socket_timeout=5)
+        stack.callback(self.cache.close)
+        self.cache.ping()
+        pc = pulsar.Client(
+            URL,
+            operation_timeout_seconds=20,
+            logger=pulsar.ConsoleLogger(pulsar.LoggerLevel.Error),
+        )
+        stack.callback(pc.close)
+        self.output = pc.subscribe(
+            self.prefix + "-out",
+            "predict",
+            initial_position=pulsar.InitialPosition.Earliest,
+        )
+        self.direct = pc.create_producer(
+            self.prefix + "-out", batching_enabled=False, block_if_queue_full=True
+        )
+        if self.c["arm"] != "E3":
+            self.input = pc.create_producer(
+                self.prefix + "-in", batching_enabled=False, block_if_queue_full=True
+            )
+            self.job = launch(pc, self.prefix, stack)
+            # Flink discovers new task metrics asynchronously. Complete this
+            # handshake before starting the timer on laptop A.
+            for _ in range(35):
+                _, bp = self.stats()
+                if bp is not None:
+                    break
+                time.sleep(1)
+            else:
+                raise TimeoutError("Flink backpressure gauge did not register")
+        broker, env = credentials()
+        folder = Path(env["MQTT_TLS_DIR"])
+        u = urlparse(broker)
+        self.sub = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2,
+            client_id="bridge" + self.run,
+            manual_ack=True,
+            reconnect_on_failure=False,
+        )
+        self.sub.tls_set(
+            str(folder / "ca.crt"),
+            str(folder / "client.crt"),
+            str(folder / "client.key"),
+        )
+
+        def subscribed(client, userdata, mid, codes, properties):
+            if any(code.is_failure for code in codes):
+                self.failed.append(RuntimeError("MQTT bridge denied"))
+            self.connected.set()
+
+        self.sub.on_subscribe = subscribed
+        self.sub.on_message = self.handle
+        self.sub.on_connect = lambda client, *args: client.subscribe(
+            "research/power/v1/+/" + self.c["mode"], qos=1
+        )
+        self.sub.connect(u.hostname, u.port, keepalive=120)
+        self.sub.loop_start()
+        stack.callback(self.sub.loop_stop)
+        stack.callback(self.sub.disconnect)
+        if not self.connected.wait(12):
+            raise TimeoutError("MQTT bridge")
+        self.check()
+        stack.callback(self.stop)
+        for func in (self.consume, self.monitor):
+            t = threading.Thread(target=self.guard, args=(func,), daemon=True)
+            t.start()
+            self.threads.append(t)
+
+    def guard(self, fn):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - surfaced by check() on the main thread
+            self.failed.append(e)
+            self.stopping.set()
+
+    def handle(self, client, userdata, msg):
+        try:
+            p = json.loads(msg.payload)
+            if p["run"] != self.run:
+                client.ack(msg.mid, msg.qos)
+                return
+            with self.lock:
+                if not self.meters[p["meter"]].ingest(p):
+                    client.ack(msg.mid, msg.qos)
+                    return
+                self.received += 1
+
+            def ack(res, mid):
+                if res != pulsar.Result.Ok:
+                    self.failed.append(RuntimeError(str(res)))
+                else:
+                    client.ack(msg.mid, msg.qos)
+                    with self.lock:
+                        self.forwarded += 1
+
+            out = self.direct if "summary" in p or self.c["arm"] == "E3" else self.input
+            out.send_async(msg.payload, ack, partition_key=p["meter"])
+        except Exception as e:  # noqa: BLE001 - surfaced by check() on the main thread
+            self.failed.append(e)
+
+    def consume(self):
+        while not self.stopping.is_set():
+            try:
+                msg = self.output.receive(timeout_millis=300)
+            except pulsar.Timeout:
+                continue
+            p = json.loads(msg.data())
+            if p["run"] != self.run:
+                raise ValueError("Mixed runs")
+            for r in self.energy.accept(p):
+                ready = r.pop("ready_ms")
+                self.db.execute(
+                    """INSERT INTO meter_windows VALUES
+                   (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (
+                        self.run,
+                        r["meter"],
+                        r["window"],
+                        self.c["arm"],
+                        r["generated_ms"],
+                        600,
+                        r["mean_w"],
+                        r["sd_w"],
+                        r["peak_w"],
+                        r["summary"],
+                        r["energy_wh"],
+                        r["prediction_wh"],
+                        r["compute_ms"],
+                    ),
+                )
+                stamp = now()
+                delay = stamp - r["generated_ms"]
+                r.update(event="forecasts", epoch_ms=stamp, ready_ms=ready)
+                if self.c["speed"] == 1:
+                    if ready < r["generated_ms"]:
+                        raise ValueError("Negative predictor age")
+                    r.update(
+                        predictor_age_ms=ready - r["generated_ms"],
+                        commit_age_ms=delay,
+                        missed=int(delay > self.c["deadline_ms"]),
+                    )
+                self.emit(r)
+                with self.lock:
+                    self.windows += 1
+                    self.latency = delay
+                    self.compressed += int(r["summary"])
+                    if r["matured_error_wh"] is not None:
+                        self.meters[r["meter"]].error = abs(r["matured_error_wh"])
+            self.output.acknowledge(msg)
+
+    def stats(self):
+        lag = 0
+        for suffix, sub in ([("-in", "fleet")] if self.job else []) + [
+            ("-out", "predict")
+        ]:
+            stats = http(ADMIN + self.name + suffix + "/stats")
+            lag += stats["subscriptions"][sub]["msgBacklog"]
+        bp = 0
+        if self.job:
+            job = http(self.job)
+            if job["state"] != "RUNNING":
+                raise RuntimeError("Flink task stopped: " + job["state"])
+            # The REST gauge is milliseconds per second, unlike cumulative time.
+            vals = []
+            for v in job["vertices"]:
+                url = (
+                    self.job
+                    + "/vertices/"
+                    + v["id"]
+                    + "/subtasks/0/metrics?get=backPressuredTimeMsPerSecond"
+                )
+                for x in http(url):
+                    if x.get("value") is not None:
+                        vals.append(float(x["value"]))
+            if len(vals) != len(job["vertices"]):
+                return lag, None
+            bp = max([0, *vals])
+        return lag, bp
+
+    def monitor(self):
+        c = self.c
+        tick = 5 if c["speed"] == 1 else 1
+        prev = 0
+        previous = time.monotonic()
+        psutil.cpu_percent()
+        net = psutil.net_io_counters()
+        self.net = net.bytes_recv + net.bytes_sent
+        while not self.stopping.wait(max(0, previous + tick - time.monotonic())):
+            lag, bp = self.stats()
+            if bp is None:
+                raise RuntimeError("Flink telemetry unavailable after warmup")
+            stamp = now()
+            t = time.monotonic()
+            cpu = psutil.cpu_percent()
+            net = psutil.net_io_counters()
+            net_total = net.bytes_recv + net.bytes_sent
+            with self.lock:
+                active = {k: m for k, m in self.meters.items() if m.end < c["seconds"]}
+                x = {
+                    "cpu": cpu,
+                    "ram": psutil.virtual_memory().percent,
+                    "messages": (self.received - prev) / (t - previous),
+                    "network": (net_total - self.net) / (t - previous),
+                    "backlog": lag,
+                    "backpressure": bp,
+                    "latency": max(0, self.latency),
+                    "meters": len(active),
+                }
+                previous, prev, self.net = t, self.received, net_total
+                amounts = [stamp - m.at for m in active.values()]
+                predicted = self.forecast.predict(x)
+                risk, actions = choose(c, active, stamp, x, predicted)
+                commands = []
+                for k, s in actions.items():
+                    m = active[k]
+                    if s == m.requested:
+                        continue
+                    m.revision += 1
+                    m.changed = stamp
+                    m.requested = s
+                    command = {
+                        "version": m.revision,
+                        "interval": s,
+                        "summary": s == 600,
+                        "expires_ms": stamp
+                        + int(1000 * (c["seconds"] / c["speed"] + c["ramp"] + 120)),
+                    }
+                    commands.append((k, command))
+                applied = sum(1 for m in self.meters.values() if m.observed > 0)
+                changed = sum(1 for m in active.values() if m.actual > 1)
+            if commands:
+                pipe = self.cache.pipeline(transaction=False)
+                for k, cmd in commands:
+                    payload = json.dumps(cmd, separators=(",", ":"))
+                    pipe.set(
+                        "fleet:" + self.run + ":" + k,
+                        payload,
+                        px=max(1, cmd["expires_ms"] - stamp),
+                    )
+                pipe.execute()
+                sends = []
+                for k, cmd in commands:
+                    payload = json.dumps(cmd, separators=(",", ":"))
+                    token = self.sub.publish(
+                        "research/control/v1/" + self.run + "/" + k, payload, qos=1
+                    )
+                    self.command_bytes += len(payload)
+                    sends.append(token)
+                    self.emit(dict(event="policies", epoch_ms=stamp, meter=k, **cmd))
+                for token in sends:
+                    token.wait_for_publish(timeout=8)
+                    if not token.is_published():
+                        raise RuntimeError("Policy not acknowledged")
+            row = dict(
+                event="resources",
+                epoch_ms=stamp,
+                **x,
+                **{"pred_" + k: v for k, v in predicted.items()},
+                risk=risk,
+                commands=len(commands),
+                adjusted=changed,
+                applied=applied,
+                window_count=self.windows,
+                edge_windows=self.compressed,
+                control_bytes=self.command_bytes,
+            )
+            if c["speed"] == 1 and amounts:
+                row.update(
+                    age_violations=sum(a > c["max_age"] * 1000 for a in amounts),
+                    age_total=len(amounts),
+                )
+            self.emit(row)
+
+    def finish(self):
+        expected = self.c["meters"] * (self.c["seconds"] // 600)
+        deadline = time.monotonic() + 80
+        while time.monotonic() < deadline and not self.failed:
+            if self.windows == expected and self.forwarded == self.received:
+                break
+            time.sleep(0.1)
+        self.stop()
+        self.check()
+        if self.windows != expected or self.forwarded != self.received:
+            raise TimeoutError(
+                f"{self.windows}/{expected} windows, {self.forwarded}/{self.received} forwarded"
+            )
+        self.emit(
+            {
+                "event": "pipeline",
+                "epoch_ms": now(),
+                "forwarded": self.forwarded,
+                "committed": self.windows,
+                "control_bytes": self.command_bytes,
+                "policy_meters": sum(m.observed > 0 for m in self.meters.values()),
+            }
+        )
+
+    def check(self):
+        if self.failed:
+            raise RuntimeError("Study service failed") from self.failed[0]
+        if not self.sub.is_connected():
+            raise RuntimeError("Bridge disconnected")
+
+    def stop(self):
+        self.stopping.set()
+        for t in self.threads:
+            t.join(timeout=10)
+        if any(t.is_alive() for t in self.threads):
+            raise TimeoutError("Platform thread did not stop")
+
+
+if __name__ == "__main__":
+    for i in range(90):
+        try:
+            if http(FLINK + "/overview")["slots-available"] > 0 and http(
+                "http://127.0.0.1:8080/admin/v2/namespaces/public"
+            ):
+                database().close()
+                redis.Redis(port=26379).ping()
+                print("Platform ready")
+                break
+        except Exception:
+            if i == 89:
+                raise
+        time.sleep(2)
+    else:
+        raise TimeoutError("Check Docker Compose services")
