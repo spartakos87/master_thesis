@@ -15,25 +15,20 @@ import (
 
 // Per-connection inbox. The MQTT callback never mutates a buffer being sent.
 type policy struct {
+	K        int   `json:"k,omitempty"`
 	Version  int64 `json:"version"`
 	Interval int   `json:"interval"`
 	Summary  bool  `json:"summary"`
 	Expires  int64 `json:"expires_ms"`
 }
-type inbox struct{ latest atomic.Pointer[policy] }
+type inbox struct {
+	latest atomic.Pointer[policy]
+	maxK   int
+}
 
 func (b *inbox) accept(arm string, body []byte, now int64) {
 	var p policy
-	if json.Unmarshal(body, &p) != nil || p.Version < 1 || p.Expires <= now || (p.Summary && (arm != "E8" || p.Interval != window)) {
-		return
-	}
-	switch p.Interval {
-	case 1, 10, 30, 60:
-	case window:
-		if !p.Summary {
-			return
-		}
-	default:
+	if json.Unmarshal(body, &p) != nil || p.Version < 1 || p.Expires <= now || !p.valid(arm) || (b.maxK > 0 && p.K > b.maxK) {
 		return
 	}
 	for {
@@ -55,7 +50,7 @@ func (b *inbox) current(now int64) policy {
 	return policy{Interval: 1}
 }
 func (c config) subscribe(client mqtt.Client, name string) (*inbox, error) {
-	b := new(inbox)
+	b := &inbox{maxK: c.k}
 	sub := client.Subscribe("research/control/v1/"+c.run+"/"+name, 1,
 		func(_ mqtt.Client, m mqtt.Message) { b.accept(c.arm, m.Payload(), time.Now().UnixMilli()) })
 	if !sub.WaitTimeout(timeout) {
@@ -71,10 +66,12 @@ type moments struct {
 }
 type reference struct {
 	moments
-	peak                 float64
-	at                   int64
-	summarized           bool
-	fullBytes, wireBytes int
+	peak, firstHalf                             float64
+	fftSamples, fftFrames, bins, summarySamples int
+	encodeNS                                    int64
+	at                                          int64
+	summarized                                  bool
+	fullBytes, wireBytes                        int
 }
 
 func (r *reference) add(v float64) {
@@ -83,6 +80,9 @@ func (r *reference) add(v float64) {
 	r.Mean += diff / float64(r.N)
 	r.SD += diff * (v - r.Mean)
 	r.peak = max(r.peak, v)
+	if r.N <= window/2 {
+		r.firstHalf = r.peak
+	}
 }
 func (r *reference) finish(t int64) {
 	r.at = t

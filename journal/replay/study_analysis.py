@@ -12,9 +12,64 @@ def pct(values, q):
     return sorted(values)[math.ceil(len(values) * q) - 1]
 
 
+def score_peaks(c, reference, keyed, path):
+    """Match by forecast origin. Never score the last two incomplete targets."""
+    rows = []
+    for (meter, j), r in keyed.items():
+        if j < 2:
+            if r["label_peak_w"] is not None or r["matured_peak_error_w"] is not None:
+                raise ValueError("Premature peak feedback")
+            continue
+        origin = keyed[meter, j - 2]
+        target = max(
+            float(reference[meter, j - 1]["peak_w"]),
+            float(reference[meter, j]["first_300_peak_w"]),
+        )
+        error = origin["peak_prediction_w"] - target
+        if not math.isclose(
+            target, r["label_peak_w"], abs_tol=1e-6
+        ) or not math.isclose(error, r["matured_peak_error_w"], abs_tol=1e-6):
+            raise ValueError("Peak label or forecast misaligned")
+        rows.append(
+            {
+                "meter": meter,
+                "origin_window": j - 2,
+                "target_start_s": (j - 1) * 600,
+                "target_end_exclusive_s": (j - 1) * 600 + 900,
+                "received_window": j,
+                "prediction_w": origin["peak_prediction_w"],
+                "actual_w": target,
+                "error_w": error,
+                "missed": origin.get("missed"),
+            }
+        )
+    if len(rows) != c["meters"] * (c["seconds"] // 600 - 2) or not rows:
+        raise ValueError("Incomplete peak evaluations")
+    with (path / "peaks.csv").open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+    out = {
+        "peak_evaluations": len(rows),
+        "peak_mae_w": statistics.mean(abs(r["error_w"]) for r in rows),
+        "peak_rmse_w": math.sqrt(statistics.mean(r["error_w"] ** 2 for r in rows)),
+    }
+    if c["speed"] == 1:
+        on_time = [abs(r["error_w"]) for r in rows if r["missed"] == 0]
+        out["peak_deadline_miss_ratio"] = 1 - len(on_time) / len(rows)
+        if on_time:
+            out["deadline_compliant_peak_mae_w"] = statistics.mean(on_time)
+    return out
+
+
 def score(c, src, data, path, failures):
     with (path / "reference.csv").open() as f:
-        reference = {(r["meter"], int(r["window"])): r for r in csv.DictReader(f)}
+        reference = {}
+        for r in csv.DictReader(f):
+            key = (r["meter"], int(r["window"]))
+            if key in reference:
+                raise ValueError("Repeated source window")
+            reference[key] = r
     pipe = data["pipeline"][0]
     forecasts = data.get("forecasts", [])
     res = data.get("resources", [])
@@ -33,23 +88,56 @@ def score(c, src, data, path, failures):
         k: pipe[k] for k in ("committed", "forwarded", "control_bytes", "policy_meters")
     }
     compressed = [r for r in reference.values() if r["summary"] == "true"]
-    if len(compressed) * 600 != src["summarized_samples"]:
-        failures.append("Mismatch in number of summarized readings")
+    moments = sum(int(v["summary_samples"]) for v in reference.values())
+    spectral = sum(int(v["fft_samples"]) for v in reference.values())
+    frames = sum(int(v["fft_frames"]) for v in reference.values())
+    bins = sum(int(v["fft_bins"]) for v in reference.values())
+    if moments != src["summarized_samples"] or spectral != src.get("fft_samples", 0):
+        failures.append("Mismatch in number of encoded readings")
+    if sum(int(v["json_bytes"]) for v in reference.values()) != src["payload_bytes"]:
+        failures.append("Reference payload accounting mismatch")
     saved = sum(
-        int(r["uncompressed_json_bytes"]) - int(r["json_bytes"]) for r in compressed
+        int(v["uncompressed_json_bytes"]) - int(v["json_bytes"])
+        for v in reference.values()
     )
     extra.update(
-        summarized_samples=600 * len(compressed),
+        summarized_samples=moments,
+        fft_samples=spectral,
+        fft_frames=frames,
+        fft_bins=bins,
+        fft_coverage=spectral / (600 * n),
         summary_windows=len(compressed),
-        raw_samples=src["samples"] - 600 * len(compressed),
-        raw_coverage=1 - len(compressed) / n,
+        raw_samples=src["samples"] - moments - spectral,
+        raw_coverage=1 - (moments + spectral) / (600 * n),
         avoided_payload_bytes=saved,
-        summary_payload_bytes=sum(int(r["json_bytes"]) for r in compressed),
         commands=len(data.get("policies", [])),
         predictions=sum(r["prediction_wh"] is not None for r in forecasts),
         emergency_activated=int(bool(compressed)),
         forecast_evaluations=0,
     )
+    if frames:
+        extra["fft_mean_k"] = bins / frames
+        extra["fft_windows"] = sum(
+            int(v["fft_samples"]) > 0 for v in reference.values()
+        )
+    elif c["arm"] in ("E10", "E10R"):
+        extra["warning"] = "No FFT frame. This run cannot establish FFT utility."
+    if spectral or moments:
+        extra["encode_total_ms"] = (
+            sum(int(v["encode_ns"]) for v in reference.values()) / 1e6
+        )
+        extra["encoding_savings_fraction"] = saved / (src["payload_bytes"] + saved)
+    if c.get("peak_feedback"):
+        extra.update(score_peaks(c, reference, keyed, path))
+    planning = [
+        r["plan_over_budget"] for r in res if "plan_over_budget" in r and r["meters"]
+    ]
+    if planning:
+        extra["budget_infeasible_fraction"] = statistics.mean(planning)
+    if c.get("payload_budget") and res and c["speed"] == 1:
+        extra["budget_exceeded_fraction"] = statistics.mean(
+            int(r["payload_bytes_s"] > c["payload_budget"]) for r in res
+        )
     if c["arm"] == "E8" and c["summary_fraction"] > 0 and not compressed:
         extra["warning"] = (
             "No emergency summary observed. Do not treat this trial as a summary comparison."
@@ -61,7 +149,8 @@ def score(c, src, data, path, failures):
     )
     if extra["max_error_energy_wh"] > 1e-6:
         failures.append("Recovered energy mismatch")
-    if compressed:
+    if compressed and c["arm"] == "E8":
+        extra["summary_payload_bytes"] = sum(int(r["json_bytes"]) for r in compressed)
         extra["summary_savings_fraction"] = saved / (
             saved + extra["summary_payload_bytes"]
         )
@@ -82,6 +171,14 @@ def score(c, src, data, path, failures):
                 "peak_available",
                 "wire_json_bytes",
                 "full_json_bytes",
+                "fft_samples",
+                "fft_frames",
+                "fft_bins",
+                "summary_samples",
+                "encode_ns",
+                "raw_peak_w",
+                "reconstructed_peak_w",
+                "estimated_peak_feature_w",
             ]
         )
         for key, v in reference.items():
@@ -100,6 +197,14 @@ def score(c, src, data, path, failures):
                     r["peak_w"] is not None,
                     v["json_bytes"],
                     v["uncompressed_json_bytes"],
+                    v["fft_samples"],
+                    v["fft_frames"],
+                    v["fft_bins"],
+                    v["summary_samples"],
+                    v["encode_ns"],
+                    v["peak_w"],
+                    r["reconstructed_peak_w"],
+                    r["peak_proxy_w"],
                 ]
             )
     for field in ("mean_w", "sd_w"):
@@ -107,8 +212,10 @@ def score(c, src, data, path, failures):
             abs(float(v[field]) - keyed[key][field]) for key, v in reference.items()
         )
         extra["max_error_" + field] = err
-        if err > 1e-6:
+        if err > 1e-6 and (field == "mean_w" or not frames):
             failures.append("Mismatch in " + field)
+    discarded = 0.0
+    reconstruction_errors = []
     aligned = []
     errors = []
     deviation = []
@@ -124,10 +231,43 @@ def score(c, src, data, path, failures):
             or int(ref["n"]) != 600
             or int(ref["generated_ms"]) != r["generated_ms"]
             or (ref["summary"] == "true") != r["summary"]
-            or (r["summary"] and r["peak_w"] is not None)
-            or (not r["summary"] and abs(r["peak_w"] - float(ref["peak_w"])) > 1e-6)
+            or any(
+                int(ref[field]) != r[field]
+                for field in (
+                    "fft_samples",
+                    "fft_frames",
+                    "fft_bins",
+                    "summary_samples",
+                )
+            )
+            or (r["summary"] != (r["summary_samples"] > 0))
+            or ((r["summary"] or r["fft_samples"] > 0) != (r["peak_w"] is None))
+            or (
+                r["peak_w"] is not None
+                and abs(r["peak_w"] - float(ref["peak_w"])) > 1e-6
+            )
+            or (not r["fft_samples"] and abs(float(ref["sd_w"]) - r["sd_w"]) > 1e-6)
+            or (r["direct_spectral"] != (c["arm"] == "E11"))
+            or (
+                c["arm"] in ("E9", "E11")
+                and (
+                    r["fft_samples"] != 600
+                    or r["fft_frames"] * c["fft_period"] != 600
+                    or r["fft_bins"] != r["fft_frames"] * c["fft_k"]
+                )
+            )
         ):
             raise ValueError("Window representation or timing mismatch")
+        if r["fft_samples"]:
+            if r["sd_w"] > float(ref["sd_w"]) + 1e-6:
+                raise ValueError("Truncation increased signal energy")
+            # Mean-preserving orthogonal projection. Summary and raw parts
+            # preserve their two moments, so only Fourier parts lose variance.
+            discarded += max(0.0, 599 * (float(ref["sd_w"]) ** 2 - r["sd_w"] ** 2))
+            if not r["summary"] and not r["direct_spectral"]:
+                reconstruction_errors.append(
+                    abs(r["reconstructed_peak_w"] - float(ref["peak_w"]))
+                )
         if i >= 5:
             pred = r["prediction_wh"]
             deviation.append(
@@ -140,6 +280,11 @@ def score(c, src, data, path, failures):
                 errors.append(pred - math.fsum(wh(k, j) for j in range(i + 1, i + 7)))
                 if c.get("holdout") and (i + 1) % 3 == 0:
                     aligned.append(errors[-1])
+    if spectral:
+        extra["fft_discarded_rms_w"] = math.sqrt(discarded / spectral)
+    if reconstruction_errors:
+        extra["reconstruction_peak_mae_w"] = statistics.mean(reconstruction_errors)
+        extra["reconstruction_windows"] = len(reconstruction_errors)
     if aligned:
         extra.update(
             heldout_aligned_n=len(aligned),

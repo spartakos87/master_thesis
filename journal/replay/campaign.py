@@ -13,6 +13,7 @@ import shlex
 import statistics
 import subprocess as sp
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -31,12 +32,15 @@ SUITES = {
 }
 
 
+CLASSIC = [f"E{i}" for i in range(1, 9)]
+SPECTRAL = ["E9", "E10", "E10R", "E11"]
 STUDIES = {
-    "smoke": ([4], list(ARMS), 1, 7200, 1, 300),
-    "pilot": ([100], list(ARMS), 1, 3600, 120, 1),
+    "spectral": ([10], ["E3", "E7", "E8", *SPECTRAL], 1, 10800, 60, 1),
+    "smoke": ([4], CLASSIC, 1, 7200, 1, 300),
+    "pilot": ([100], CLASSIC, 1, 3600, 120, 1),
     "calibration": ([100, 1000], ["E1", "E2"], 2, 600, 120, 1),
-    "full": ([1000, 5000, 10000], list(ARMS), 5, 7200, 600, 1),
-    "accuracy": ([10], list(ARMS), 1, 10800, 60, 1),
+    "full": ([1000, 5000, 10000], CLASSIC, 5, 7200, 600, 1),
+    "accuracy": ([10], CLASSIC, 1, 10800, 60, 1),
 }
 
 
@@ -54,6 +58,17 @@ def args(argv=None):
     p.add_argument("--profile", choices=STUDIES, default="smoke")
     p.add_argument("--study", action="store_true")
     p.add_argument("--holdout", action="store_true")
+    p.add_argument(
+        "--shelly",
+        action="store_true",
+        help="Read local collect_1hz.py export, one meter, no synthetic power",
+    )
+    p.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Start in the Shelly export, in aligned seconds",
+    )
     p.add_argument("--arms", nargs="+", choices=ARMS)
     p.add_argument(
         "--capacity", type=float, help="Ingress ceiling messages/s, 0 to disable"
@@ -62,6 +77,36 @@ def args(argv=None):
     p.add_argument("--ram-limit", type=float, default=85)
     p.add_argument("--backlog-limit", type=int, default=2000)
     p.add_argument("--summary-fraction", type=float, default=0.25)
+    p.add_argument(
+        "--fft-k",
+        type=int,
+        default=16,
+        help="Non-DC bins for E9/E11 and ceiling in E10/E10R",
+    )
+    p.add_argument(
+        "--fft-period",
+        type=int,
+        choices=(10, 30, 60, 300, 600),
+        default=600,
+        help="E9/E11 frame duration in seconds",
+    )
+    p.add_argument(
+        "--network-limit",
+        type=float,
+        default=0,
+        help="Host RX+TX bytes/s limit for resource pressure, 0 disables",
+    )
+    p.add_argument(
+        "--payload-budget",
+        type=float,
+        default=0,
+        help="E10/E10R planning budget in JSON bytes/s, 0 disables",
+    )
+    p.add_argument(
+        "--peak-feedback",
+        action="store_true",
+        help="Include delayed 900 s peak labels even for classic-only studies",
+    )
     p.add_argument("--max-age", type=int, default=45)
     p.add_argument("--deadline-ms", type=int, default=5000)
     p.add_argument(
@@ -82,6 +127,12 @@ def args(argv=None):
     a = p.parse_args(argv)
     if a.platform and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._@-]*", a.platform):
         p.error("Use an SSH host alias or user@host")
+    if a.shelly and (
+        not a.study or a.holdout or (a.sizes is not None and a.sizes != [1])
+    ):
+        p.error("--shelly requires a study, a single meter and no --holdout")
+    if a.offset < 0 or a.offset % 600 or (a.offset and not a.shelly):
+        p.error("--offset requires --shelly and a nonnegative multiple of 600")
     if a.pause < 0 or a.seed < 0:
         p.error("Use nonnegative seed and pause")
     if not a.platform and not a.plan:
@@ -92,6 +143,9 @@ def args(argv=None):
         0 < a.cpu_limit <= 100
         and 0 < a.ram_limit <= 100
         and 0 <= a.summary_fraction < 1
+        and 1 <= a.fft_k <= 300
+        and 0 <= a.network_limit <= 1e15
+        and 0 <= a.payload_budget <= 1e15
         and a.max_age > 0
         and a.deadline_ms > 0
         and a.backlog_limit > 0
@@ -116,6 +170,8 @@ def plan(a):
             (STUDIES if a.study else SUITES)[a.profile],
         )
     ]
+    if a.shelly:
+        s = [1]
     if not (
         1 <= min(s) <= max(s) <= 999999
         and r > 0
@@ -134,6 +190,11 @@ def plan(a):
         raise ValueError("Study duration must be a multiple of 600 seconds")
     if a.study and a.model != "ewma" and v != 1:
         raise ValueError("Trained models require speed 1")
+    feedback = a.study and (a.peak_feedback or bool(set(m).intersection(SPECTRAL)))
+    if a.study and set(m).intersection(("E9", "E11")) and a.fft_k > a.fft_period // 2:
+        raise ValueError("FFT K cannot exceed half the frame length")
+    if feedback and d < 1800:
+        raise ValueError("Use at least three complete windows for a 900 s peak label")
     out = []
     for rep in range(1, r + 1):
         block = [
@@ -166,7 +227,15 @@ def plan(a):
                 )
                 t.update(
                     arm=arm,
-                    holdout=a.holdout or a.profile == "accuracy",
+                    fft_k=a.fft_k,
+                    fft_period=a.fft_period,
+                    network_limit=a.network_limit,
+                    payload_budget=a.payload_budget,
+                    peak_feedback=feedback,
+                    shelly=a.shelly,
+                    offset=a.offset,
+                    holdout=not a.shelly
+                    and (a.holdout or a.profile in ("accuracy", "spectral")),
                     mode=ARMS[arm],
                     capacity=capacity,
                     model=model,
@@ -249,7 +318,7 @@ def receive(proc, path, ready, problems):
             ready.set()
 
 
-def run_case(a, case, path):
+def run_case(a, case, path, capture_bytes=None):
     run = secrets.token_hex(5)
     save(path / "case.json", dict(**case, run=run))
     broker, env = credentials()
@@ -268,6 +337,12 @@ def run_case(a, case, path):
     setup = []
     if "arm" in case:
         flags.extend(["-arm", case["arm"]])
+        if case.get("peak_feedback"):
+            flags.append("-peak-feedback")
+        if case["arm"] in SPECTRAL:
+            flags.extend(["-fft-k", str(case["fft_k"])])
+        if case["arm"] in ("E9", "E11"):
+            flags.extend(["-chunk", str(case["fft_period"])])
         setup = ["--study", json.dumps(dict(**case, run=run), separators=(",", ":"))]
     watcher = publisher = reader = None
     problems = []
@@ -312,10 +387,17 @@ def run_case(a, case, path):
                 time.monotonic() + case["ramp"] + case["seconds"] / case["speed"] + 90
             )
             with (
+                tempfile.TemporaryFile() as power,
                 (path / "summary.json").open("w") as out,
                 (path / "generator.jsonl").open("w") as samples,
             ):
-                publisher = sp.Popen(cmd, stdout=out, stderr=errors, env=env)
+                if case.get("shelly"):
+                    power.write(capture_bytes)
+                    power.seek(0)
+                    cmd.append("-power-stdin")
+                publisher = sp.Popen(
+                    cmd, stdin=power, stdout=out, stderr=errors, env=env
+                )
                 resources = Resources(publisher.pid, "generator")
                 while publisher.poll() is None:
                     if watcher.poll() is not None or problems:
@@ -452,6 +534,8 @@ def analyse(case, path):
                     metrics[prefix + "_p95"] = values[math.ceil(0.95 * len(values)) - 1]
                     metrics[prefix + "_max"] = values[-1]
     failures = []
+    if bool(src.get("captured_1hz")) != bool(case.get("shelly")):
+        failures.append("Mismatch in source provenance")
     if not (
         src["packets"] == src["pubacks"] == recv["received"]
         and src["samples"] == recv["samples_received"]
@@ -459,9 +543,11 @@ def analyse(case, path):
         and src["wire_sha256"] == recv["wire_sha256"]
         and src["summarized_samples"] == recv["summarized_samples"]
         and (
-            (src["summarized_samples"] > 0 and case.get("arm") == "E8")
+            (src["summarized_samples"] > 0 and case.get("arm") in ("E8", "E10", "E10R"))
+            or (src.get("fft_samples", 0) > 0 and case.get("arm") in SPECTRAL)
             or src["stream_sha256"] == recv.get("stream_sha256")
         )
+        and src.get("fft_samples", 0) == recv.get("fft_samples", 0)
         and src["meters"] == recv["complete_meters"]
         and not recv["invalid"]
     ):
@@ -505,9 +591,19 @@ def aggregate(root, plan, results):
                 for r in good
                 for k in r
                 if k.endswith(("_p99_ms", "_mean"))
-                or k.startswith("resource_mae_")
+                or k.startswith(
+                    (
+                        "resource_mae_",
+                        "peak_",
+                        "fft_",
+                        "reconstruction_",
+                        "encode_",
+                        "budget_",
+                    )
+                )
                 or k
                 in (
+                    "deadline_compliant_peak_mae_w",
                     "packets",
                     "samples",
                     "payload_bytes",
@@ -518,6 +614,7 @@ def aggregate(root, plan, results):
                     "total_json_bytes",
                     "forecast_deadline_miss_ratio",
                     "summary_savings_fraction",
+                    "encoding_savings_fraction",
                     "raw_peak_coverage",
                     "heldout_aligned_mae_wh",
                     "heldout_aligned_rmse_wh",
@@ -574,7 +671,24 @@ def execute(a):
         if previous.is_file():
             results[t["case"]] = json.loads(previous.read_text())
     aggregate(root, cases, results)
+    capture_bytes = None
+    capture_meta = None
     try:
+        if cases[0].get("shelly"):
+            from capture_input import read_capture, slice_capture
+
+            spec = cases[0]
+            if any(
+                not t.get("shelly")
+                or t["meters"] != 1
+                or t["seconds"] != spec["seconds"]
+                or t["offset"] != spec["offset"]
+                for t in cases
+            ):
+                raise ValueError("A capture campaign must replay one common slice")
+            capture_meta, capture_bytes = slice_capture(
+                *read_capture(), spec["offset"], spec["seconds"]
+            )
         local = provision()
         required = {t.get("model", "ewma") for t in cases} - {"ewma"}
         if required:
@@ -595,7 +709,10 @@ def execute(a):
             "platform": info,
             "same_host": a.platform == "local",
             "target": a.platform,
-            "csv_sha256": hashlib.sha256(DATA.read_bytes()).hexdigest(),
+            "csv_sha256": None
+            if capture_meta
+            else hashlib.sha256(DATA.read_bytes()).hexdigest(),
+            "shelly_capture": capture_meta,
             "broker": broker,
             "pause": a.pause,
             "gomaxprocs": os.getenv("GOMAXPROCS", "default"),
@@ -625,7 +742,7 @@ def execute(a):
         result = {"status": "failed", "attempt": path.name}
         print(f"[{i}/{len(cases)}] {key}", flush=True)
         try:
-            run_case(a, case, path)
+            run_case(a, case, path, capture_bytes)
             metrics, failed = analyse(case, path)
             result.update(metrics)
             for other in cases:

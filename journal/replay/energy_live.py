@@ -6,6 +6,8 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 
+from spectral import PeakForecaster, describe
+
 DATA = Path(__file__).resolve().parents[1] / "data/hourly/Shelly_next_hour.csv"
 EPOCH = 1767247200
 
@@ -27,7 +29,9 @@ def fit_hour():
 
 
 class Energy:
-    def __init__(self):
+    def __init__(self, arm=None, peak_feedback=False):
+        self.direct = arm == "E11"
+        self.peaks = defaultdict(PeakForecaster) if peak_feedback else None
         self.intercept, self.slope = fit_hour()
         self.history = defaultdict(lambda: deque(maxlen=6))
         self.issued = {}
@@ -50,22 +54,16 @@ class Energy:
     def evaluate(self, p, k, j):
         ready = time.time_ns() // 1000000
         started = time.perf_counter_ns()
-        raw = p.get("p_w")
-        summary = "summary" in p
-        if summary:
-            r = p["summary"]
-            if raw or r["n"] != 600:
-                raise ValueError("Invalid summary")
-            mean, sd = r["mean_w"], r["sd_w"]
-            peak = None
-        else:
-            if len(raw) != 600:
-                raise ValueError("Incomplete window")
-            mean = math.fsum(raw) / 600
-            sd = math.sqrt(math.fsum((v - mean) ** 2 for v in raw) / 599)
-            peak = max(raw)
-        if not (math.isfinite(mean) and math.isfinite(sd) and mean >= 0 and sd >= 0):
-            raise ValueError("Bad moments")
+        window = describe(p, self.direct)
+        summary = window.summary_samples > 0
+        mean, sd = window.mean, window.sd
+        peak = window.peak if not window.fft_samples else None
+        label = p.get("label_peak_w")
+        peak_forecast = peak_error = None
+        if self.peaks is not None:
+            peak_forecast, peak_error = self.peaks[k].step(window, label)
+        elif label is not None:
+            raise ValueError("Unexpected peak feedback")
         wh = mean / 6
         h = self.history[k]
         h.append(wh)
@@ -85,6 +83,18 @@ class Energy:
             "mean_w": mean,
             "sd_w": sd,
             "peak_w": peak,
+            "reconstructed_peak_w": window.peak if window.fft_samples else None,
+            "peak_proxy_w": window.proxy,
+            "slope_rms_w": window.slope_rms,
+            "peak_prediction_w": peak_forecast,
+            "matured_peak_error_w": peak_error,
+            "label_peak_w": label,
+            "fft_samples": window.fft_samples,
+            "fft_frames": window.fft_frames,
+            "fft_bins": window.bins,
+            "summary_samples": window.summary_samples,
+            "direct_spectral": self.direct,
+            "encoding": window.encoding,
             "n": 600,
             "summary": summary,
             "energy_wh": wh,

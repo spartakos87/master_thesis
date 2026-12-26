@@ -23,11 +23,11 @@ type reception struct {
 
 type receiver struct {
 	sync.Mutex
-	c                                                                           config
-	names                                                                       map[string]int
-	seen                                                                        []reception
-	packets, samples, bytes, duplicates, errors, negative, complete, summarized int
-	freshness, age                                                              delays
+	c                                                                                     config
+	names                                                                                 map[string]int
+	seen                                                                                  []reception
+	packets, samples, bytes, duplicates, errors, negative, complete, summarized, spectral int
+	freshness, age                                                                        delays
 }
 
 func newReceiver(c config) *receiver {
@@ -74,11 +74,28 @@ func (r *receiver) take(body []byte, now int64) {
 	}
 	size := len(values)
 	if v := p.Summary; v != nil {
-		if r.c.arm != "E8" || size != 0 || v.N != window || s.slots%window != 0 || v.SD < 0 || v.Mean < 0 || p.Reporting != window || p.Policy <= 0 {
+		if (r.c.arm != "E8" && !selective(r.c.arm)) || size != 0 || !validPeriod(v.N) || s.slots%v.N != 0 || v.SD < 0 || v.Mean < 0 || p.Reporting != v.N || p.Policy <= 0 || r.c.arm == "E8" && v.N != window {
 			r.errors++
 			return
 		}
 		size = v.N
+	}
+	if v := p.FFT; v != nil {
+		if !spectralArm(r.c.arm) || size != 0 || !validPeriod(v.N) || s.slots%v.N != 0 || p.Reporting != v.N || len(v.Bins) < 1 || len(v.Bins) > v.N/2 || len(v.Bins) > r.c.k || v.Mean < 0 ||
+			(selective(r.c.arm) && p.Policy <= 0) || (!selective(r.c.arm) && (len(v.Bins) != r.c.k || v.N != r.c.chunk)) {
+			r.errors++
+			return
+		}
+		size = v.N
+	}
+	if spectralArm(r.c.arm) && (p.Version != 2 || (!selective(r.c.arm) && p.FFT == nil) || size != p.Reporting) {
+		r.errors++
+		return
+	}
+	expectedLabel := r.c.feedback && s.slots+size >= 3*window && (s.slots+size)%window == 0
+	if (p.Label != nil) != expectedLabel || p.Label != nil && *p.Label < 0 {
+		r.errors++
+		return
 	}
 	if p.Seq != s.seq+1 || p.Start != logicalStart+s.slots || size == 0 || p.Step != step ||
 		size*step+s.slots > r.c.seconds() || p.Latest < s.latest {
@@ -95,6 +112,9 @@ func (r *receiver) take(body []byte, now int64) {
 	s.slots += step * size
 	if p.Summary != nil {
 		r.summarized += size
+	}
+	if p.FFT != nil {
+		r.spectral += size
 	}
 	recordWire(s.wire, body)
 	if s.slots == r.c.seconds() {
@@ -130,7 +150,8 @@ func (r *receiver) snapshot(final bool) map[string]any {
 		row["event"] = "result"
 		row["wire_sha256"] = fmt.Sprintf("%x", wire.Sum(nil))
 		row["summarized_samples"] = r.summarized
-		if r.summarized == 0 {
+		row["fft_samples"] = r.spectral
+		if r.summarized == 0 && r.spectral == 0 {
 			row["stream_sha256"] = fmt.Sprintf("%x", h.Sum(nil))
 		}
 		if r.negative == 0 && r.c.speed == 1 {

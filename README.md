@@ -12,6 +12,8 @@ The [Shelly experiment](journal/SHELLY.md) uses quarter-hour energy readings and
 
 ### Virtual meter fleet
 
+The [spectral reporting study](journal/replay/SPECTRAL.md) compares fixed FFT (E9), predictive and reactive per-meter policies (E10/E10R) and direct spectral inference (E11). It tracks the next 15-minute peak and next-hour energy separately. Use the local capture analysis to check whether extra harmonics help on recorded 1 Hz power.
+
 Use the [E1–E8 two-laptop guide](journal/replay/STUDY.md) to run adaptive MQTT reporting with Pulsar, Flink, Redis and PostgreSQL. E8 switches selected meters to a ten-minute mean, sample standard deviation and count under severe pressure. The [validation notes](journal/evidence/replay/STUDY.md) separate delivery checks from the forecasting experiment on recorded Shelly data.
 
 The [parallel Go replay](journal/replay/README.md) runs one independently timed publisher and MQTT connection per virtual meter. It reads measured 15-minute energy blocks and can generate synthetic 1 Hz traffic for load tests. The guide includes CPU checks and a broker run with 10,000 simultaneous connections.

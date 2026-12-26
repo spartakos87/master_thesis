@@ -105,9 +105,11 @@ func shape(r *rand.Rand, wh float64) [30]float64 {
 }
 
 type packet struct {
-	Summary   *moments `json:"summary,omitempty"`
-	Policy    int64    `json:"policy,omitempty"`
-	Reporting int      `json:"reporting_s,omitempty"`
+	FFT       *spectrum `json:"fft,omitempty"`
+	Label     *float64  `json:"label_peak_w,omitempty"`
+	Summary   *moments  `json:"summary,omitempty"`
+	Policy    int64     `json:"policy,omitempty"`
+	Reporting int       `json:"reporting_s,omitempty"`
 
 	Version   int       `json:"v"`
 	Run       string    `json:"run"`
@@ -137,10 +139,6 @@ func (c config) plan(days []day, id int) plan {
 	// Independent PRNGs so changing the ramp, parallelism or reporting mode
 	// cannot change the measured block or its synthetic shape.
 	timing := rand.New(rand.NewPCG(c.seed, uint64(id)))
-	r := rand.New(rand.NewPCG(c.seed^0xad43d2aff0343e9b, uint64(id)))
-	d := &days[r.IntN(len(days))]
-	count := (c.seconds() + quarter - 1) / quarter
-	start := r.IntN(len(d) - count + 1)
 	var join time.Duration
 	if c.ramp > 0 {
 		join = time.Duration(timing.Int64N(int64(c.ramp)))
@@ -149,7 +147,16 @@ func (c config) plan(days []day, id int) plan {
 	if c.mode == "interval" {
 		period = quarter * time.Second
 	}
-	return plan{join: join, phase: c.scaled(time.Duration(timing.Int64N(int64(period)))), wh: d[start : start+count], rng: r}
+	p := plan{join: join, phase: c.scaled(time.Duration(timing.Int64N(int64(period))))}
+	if c.captured == nil {
+		r := rand.New(rand.NewPCG(c.seed^0xad43d2aff0343e9b, uint64(id)))
+		d := &days[r.IntN(len(days))]
+		count := (c.seconds() + quarter - 1) / quarter
+		start := r.IntN(len(d) - count + 1)
+		p.wh = d[start : start+count]
+		p.rng = r
+	}
+	return p
 }
 
 type emitFunc func(time.Time, []byte) error
@@ -158,6 +165,10 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 	h := sha256.New()
 	var buf [8]byte
 	pkt := packet{Version: 1, Run: c.run, Meter: name, Mode: c.mode, Source: "em1:0.act_power", Step: 1, Window: window, Synthetic: true}
+	if c.captured != nil {
+		pkt.Synthetic = false
+		pkt.Source = "shelly.capture_w"
+	}
 	period := 1
 	if c.mode == "interval" {
 		period = quarter
@@ -170,6 +181,13 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 	wire := newDigest()
 	var ref reference
 	var active policy
+	if spectralArm(c.arm) {
+		pkt.Version = 2
+		if !selective(c.arm) {
+			active = policy{Interval: c.chunk, K: c.k}
+			pkt.Reporting = c.chunk
+		}
+	}
 	var last float64
 	for sec := 0; sec < c.seconds(); sec += period {
 		chunk := c.chunk
@@ -180,8 +198,12 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 				}
 			}
 			next := p.box.current(time.Now().UnixMilli())
-			// Never switch representation part-way through an event-time window.
-			if sec%window == 0 || (!active.Summary && !next.Summary) {
+			// Keep each frame intact. E8 also locks its representation for 600 s.
+			if selective(c.arm) {
+				if len(pkt.Power) == 0 {
+					active = active.nextFrame(next, sec)
+				}
+			} else if sec%window == 0 || (!active.Summary && !next.Summary) {
 				active = next
 			}
 			chunk = active.Interval
@@ -191,6 +213,9 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		if c.mode == "interval" {
 			v = p.wh[sec/quarter]
 			pkt.Wh = &p.wh[sec/quarter]
+		} else if c.captured != nil {
+			v = c.captured[sec]
+			pkt.Power = append(pkt.Power, v)
 		} else {
 			if sec%quarter == 0 {
 				powers = shape(p.rng, p.wh[sec/quarter])
@@ -222,20 +247,51 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		}
 		if c.arm != "" && (sec+1)%window == 0 {
 			ref.finish(pkt.Latest)
-			if active.Summary {
-				if len(pkt.Power) != window {
-					return fmt.Errorf("partial edge summary")
-				}
-				full, err := json.Marshal(pkt)
-				if err != nil {
-					return err
-				}
-				ref.fullBytes = len(full)
-				ref.summarized = true
-				pkt.Power = nil
-				pkt.Summary = &ref.moments
-				m.summarized += ref.N
+			if c.feedback && len(m.windows) >= 2 {
+				// For origin i, max over i+1 and the first 300 s of i+2.
+				truth := max(m.windows[len(m.windows)-1].peak, ref.firstHalf)
+				pkt.Label = &truth
 			}
+		}
+		// Fixed spectral encoders, like adaptive encoders, cannot start
+		// processing before the last sample of the frame is available.
+		if (c.arm == "E9" || c.arm == "E11") && p.clock != nil {
+			if err := waitUntil(p.clock, due); err != nil {
+				return err
+			}
+		}
+		if active.Summary || active.K > 0 {
+			if len(pkt.Power) != active.Interval {
+				return fmt.Errorf("partial encoded frame")
+			}
+			full, err := json.Marshal(pkt)
+			if err != nil {
+				return err
+			}
+			ref.fullBytes += len(full)
+			t := time.Now()
+			if active.Summary {
+				var chunkStats reference
+				for _, v := range pkt.Power {
+					chunkStats.add(v)
+				}
+				chunkStats.finish(pkt.Latest)
+				pkt.Summary = &chunkStats.moments
+				ref.summarySamples += len(pkt.Power)
+				ref.summarized = true
+				m.summarized += len(pkt.Power)
+			} else {
+				pkt.FFT = encodeSpectrum(pkt.Power, active.K)
+				ref.fftSamples += len(pkt.Power)
+				ref.fftFrames++
+				ref.bins += active.K
+				m.spectral += len(pkt.Power)
+			}
+			ref.encodeNS += time.Since(t).Nanoseconds()
+		}
+		power := pkt.Power
+		if pkt.Summary != nil || pkt.FFT != nil {
+			pkt.Power = nil
 		}
 		body, err := json.Marshal(pkt)
 		if err != nil {
@@ -247,18 +303,18 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		recordWire(wire, body)
 		if c.arm != "" {
 			ref.wireBytes += len(body)
+			if pkt.Summary == nil && pkt.FFT == nil {
+				ref.fullBytes += len(body)
+			}
 			if (sec+1)%window == 0 {
-				if !ref.summarized {
-					ref.fullBytes = ref.wireBytes
-				}
 				m.windows = append(m.windows, ref)
 				ref = reference{}
-				pkt.Summary = nil
 			}
 		}
 		m.packets++
 		m.bytes += len(body)
-		pkt.Power = pkt.Power[:0]
+		pkt.Power = power[:0]
+		pkt.Summary, pkt.FFT, pkt.Label = nil, nil, nil
 	}
 	copy(m.digest[:], h.Sum(nil))
 	copy(m.wire[:], wire.Sum(nil))

@@ -74,10 +74,21 @@ func (c config) writeStats(meters []meterStats, dispatch, acks delays) error {
 		return err
 	}
 	if c.arm != "" {
-		err = saveCSV(filepath.Join(c.statsDir, "reference.csv"), []string{"meter", "window", "generated_ms", "n", "mean_w", "sd_w", "peak_w", "summary", "json_bytes", "uncompressed_json_bytes"}, func(w *csv.Writer) {
+		header := []string{
+			"meter", "window", "generated_ms", "n", "mean_w", "sd_w", "peak_w",
+			"summary", "json_bytes", "uncompressed_json_bytes", "first_300_peak_w",
+			"summary_samples", "fft_samples", "fft_frames", "fft_bins", "encode_ns",
+		}
+		err = saveCSV(filepath.Join(c.statsDir, "reference.csv"), header, func(w *csv.Writer) {
 			for i, m := range meters {
 				for j, x := range m.windows {
-					w.Write([]string{fmt.Sprintf("simgo%05d", c.first+i), strconv.Itoa(j), strconv.FormatInt(x.at, 10), strconv.Itoa(x.N), fmt.Sprint(x.Mean), fmt.Sprint(x.SD), fmt.Sprint(x.peak), strconv.FormatBool(x.summarized), strconv.Itoa(x.wireBytes), strconv.Itoa(x.fullBytes)})
+					w.Write([]string{
+						fmt.Sprintf("simgo%05d", c.first+i), strconv.Itoa(j), strconv.FormatInt(x.at, 10),
+						strconv.Itoa(x.N), fmt.Sprint(x.Mean), fmt.Sprint(x.SD), fmt.Sprint(x.peak),
+						strconv.FormatBool(x.summarized), strconv.Itoa(x.wireBytes), strconv.Itoa(x.fullBytes),
+						fmt.Sprint(x.firstHalf), strconv.Itoa(x.summarySamples), strconv.Itoa(x.fftSamples),
+						strconv.Itoa(x.fftFrames), strconv.Itoa(x.bins), strconv.FormatInt(x.encodeNS, 10),
+					})
 				}
 			}
 		})

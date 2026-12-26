@@ -161,5 +161,5 @@ case ${1:-} in
        printf 'Results: %s/%s\n' "$PWD" "$out" >&2
        go build -o ../runs/replay/fleet .
        ../runs/replay/fleet "$@" -broker "$MQTT_TEST_BROKER" | tee "$out/summary.json" ;;
-  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags] | suite [campaign flags] | study [--arms E1 ... E8] | fit | stack | stack-down | dashboard | dashboard-down" ;;
+  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags] | suite [campaign flags] | study [--arms E1 ... E11 E10R] | fit | stack | stack-down | dashboard | dashboard-down" ;;
 esac

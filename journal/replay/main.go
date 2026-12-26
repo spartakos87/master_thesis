@@ -6,9 +6,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/signal"
@@ -20,8 +23,10 @@ import (
 )
 
 type config struct {
+	captured                         []float64
 	run, broker, mode, statsDir, arm string
-	meters, first, chunk             int
+	meters, first, chunk, k          int
+	feedback                         bool
 	seed                             uint64
 	duration, ramp                   time.Duration
 	speed, jump                      float64
@@ -32,6 +37,9 @@ func (c config) seconds() int                         { return int(c.duration / 
 func (c config) scaled(d time.Duration) time.Duration { return time.Duration(float64(d) / c.speed) }
 
 func (c config) validate() error {
+	if c.captured != nil && (c.meters != 1 || c.arm == "" || len(c.captured) != c.seconds()) {
+		return fmt.Errorf("captured data must match one full study trace")
+	}
 	if c.first < 1 || c.first > 999999 || c.meters < 1 || c.meters > 999999-c.first+1 {
 		return fmt.Errorf("meter IDs must fit 1..999999")
 	}
@@ -45,7 +53,19 @@ func (c config) validate() error {
 		return fmt.Errorf("chunk must be 1..600 and jump-w must be positive and finite up to 1e6")
 	}
 	if c.arm != "" {
-		required := map[string]string{"E1": "raw", "E2": "micro", "E3": "batch", "E4": "adaptive", "E5": "adaptive", "E6": "adaptive", "E7": "adaptive", "E8": "adaptive"}
+		required := map[string]string{
+			"E1": "raw", "E2": "micro", "E3": "batch",
+			"E4": "adaptive", "E5": "adaptive", "E6": "adaptive", "E7": "adaptive", "E8": "adaptive",
+			"E9": "micro", "E10": "adaptive", "E10R": "adaptive", "E11": "micro",
+		}
+		if selective(c.arm) && (c.k < 1 || c.k > window/2) {
+			return fmt.Errorf("invalid adaptive FFT ceiling")
+		}
+		if c.arm == "E9" || c.arm == "E11" {
+			if !validPeriod(c.chunk) || c.k < 1 || c.k > c.chunk/2 {
+				return fmt.Errorf("invalid fixed FFT period or K")
+			}
+		}
 		if required[c.arm] != c.mode || c.seconds()%window != 0 {
 			return fmt.Errorf("invalid arm, mode or incomplete ten-minute window")
 		}
@@ -57,7 +77,7 @@ func (c config) validate() error {
 		}
 	case "adaptive":
 		if c.arm == "" {
-			return fmt.Errorf("adaptive requires E4..E8")
+			return fmt.Errorf("adaptive requires E4..E8, E10 or E10R")
 		}
 	case "batch":
 		if c.seconds()%window != 0 {
@@ -80,7 +100,7 @@ type meterStats struct {
 	packets, samples, bytes, acks int
 	digest, wire                  [32]byte
 	windows                       []reference
-	summarized                    int
+	summarized, spectral          int
 	dispatch, puback              delays
 }
 
@@ -107,6 +127,8 @@ func (d *delays) merge(m delays) {
 }
 
 type report struct {
+	Captured   bool   `json:"captured_1hz"`
+	Spectral   int    `json:"fft_samples"`
 	Wire       string `json:"wire_sha256"`
 	Summarized int    `json:"summarized_samples"`
 
@@ -146,7 +168,7 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 	if err := c.validate(); err != nil {
 		return out, err
 	}
-	if len(days) == 0 {
+	if len(days) == 0 && len(c.captured) == 0 {
 		return out, fmt.Errorf("no training data")
 	}
 	if c.broker != "" {
@@ -186,7 +208,7 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 	if err != nil {
 		return out, err
 	}
-	out = report{StartMS: start.UnixMilli(), EndMS: end.UnixMilli(), Run: c.run, Mode: c.mode, MQTT: c.broker != "", MutualTLS: c.tlsConfig != nil, Procs: runtime.GOMAXPROCS(0), Meters: c.meters, First: c.first, Seed: c.seed,
+	out = report{Captured: c.captured != nil, StartMS: start.UnixMilli(), EndMS: end.UnixMilli(), Run: c.run, Mode: c.mode, MQTT: c.broker != "", MutualTLS: c.tlsConfig != nil, Procs: runtime.GOMAXPROCS(0), Meters: c.meters, First: c.first, Seed: c.seed,
 		Seconds: c.seconds(), Ramp: c.ramp.String(), Speed: c.speed, Chunk: c.chunk, Jump: c.jump, Blocks: len(days),
 		Connections: g.links.peak.Load(), Pending: g.pending.peak.Load(), Elapsed: end.Sub(start).Seconds()}
 	h := sha256.New()
@@ -198,6 +220,7 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 		h.Write(m.digest[:])
 		wire.Write(m.wire[:])
 		out.Summarized += m.summarized
+		out.Spectral += m.spectral
 		out.Samples += m.samples
 		out.Packets += m.packets
 		out.Bytes += m.bytes
@@ -226,8 +249,25 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 	return out, nil
 }
 
+func readPower(r io.Reader, n int) ([]float64, error) {
+	x := make([]float64, n)
+	if err := binary.Read(r, binary.LittleEndian, x); err != nil {
+		return nil, err
+	}
+	if rest, err := io.ReadAll(io.LimitReader(r, 1)); err != nil || len(rest) != 0 {
+		return nil, fmt.Errorf("extra capture data")
+	}
+	for _, v := range x {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return nil, fmt.Errorf("invalid captured watts")
+		}
+	}
+	return x, nil
+}
+
 func run() error {
 	c := config{run: rand.Text()[:10]}
+	measured := flag.Bool("power-stdin", false, "one verified 1 Hz consumption trace, little endian float64")
 	holdout := flag.Bool("holdout", false, "use only complete blocks from the chronological test split")
 	file := flag.String("csv", "../data/hourly/Shelly_intervals.csv", "canonical chronological interval CSV")
 	flag.StringVar(&c.broker, "broker", "", "test MQTT tcp://host:port or ssl://host:port (empty: unpaced offline)")
@@ -237,7 +277,9 @@ func run() error {
 	flag.DurationVar(&c.duration, "duration", 15*time.Minute, "event time per meter, up to 24h")
 	flag.DurationVar(&c.ramp, "ramp", 10*time.Second, "random connection spread in wall time")
 	flag.Float64Var(&c.speed, "speed", 1, "MQTT time multiplier, 1 for real-time replay")
-	flag.StringVar(&c.arm, "arm", "", "study arm E1..E8")
+	flag.StringVar(&c.arm, "arm", "", "study arm E1..E11 or E10R")
+	flag.IntVar(&c.k, "fft-k", 16, "fixed non-DC Fourier bins (E9/E11) or ceiling (E10/E10R)")
+	flag.BoolVar(&c.feedback, "peak-feedback", false, "include delayed truth for the forecast issued two windows ago")
 	flag.StringVar(&c.mode, "mode", "raw", "raw, micro, hybrid, batch (synthetic W) or interval (recorded Wh)")
 	flag.IntVar(&c.chunk, "chunk", 60, "micro/hybrid maximum samples per packet")
 	flag.Float64Var(&c.jump, "jump-w", 500, "hybrid immediate flush threshold in W")
@@ -257,9 +299,25 @@ func run() error {
 		}
 		return observe(c, os.Stdin, os.Stdout)
 	}
-	days, err := loadCohort(*file, *holdout)
-	if err != nil {
-		return err
+	var days []day
+	if *measured {
+		if err := c.validate(); err != nil {
+			return err
+		}
+		if *holdout || c.meters != 1 || c.arm == "" {
+			return fmt.Errorf("use a single measured meter with a study arm")
+		}
+		samples, err := readPower(os.Stdin, c.seconds())
+		if err != nil {
+			return err
+		}
+		c.captured = samples
+	} else {
+		cohort, err := loadCohort(*file, *holdout)
+		if err != nil {
+			return err
+		}
+		days = cohort
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

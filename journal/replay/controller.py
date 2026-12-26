@@ -2,7 +2,9 @@
 
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from allocator import Action, allocate
 
 FEATURES = (
     "cpu",
@@ -19,6 +21,10 @@ ARMS = {
     "E2": "micro",
     "E3": "batch",
     **{f"E{i}": "adaptive" for i in range(4, 9)},
+    "E9": "micro",
+    "E10": "adaptive",
+    "E10R": "adaptive",
+    "E11": "micro",
 }
 
 
@@ -30,6 +36,8 @@ class Meter:
     value: float = 0
     variation: float = 0
     error: float = 0
+    peak_error: float = 0
+    action: Action = field(default_factory=Action)
     changed: int = 0
     requested: int = 1
     revision: int = 0
@@ -45,7 +53,12 @@ class Meter:
         self.at = p["generated_unix_ms"]
         self.actual = p.get("reporting_s", 1)
         self.observed = p.get("policy", 0)
-        if "summary" in p:
+        if "fft" in p:
+            from spectral import harmonic_power, spectrum_values
+
+            count, self.value, coeff = spectrum_values(p["fft"])
+            self.variation = math.sqrt(float(harmonic_power(count, coeff).sum()))
+        elif "summary" in p:
             a = p["summary"]
             count = a["n"]
             self.value = a["mean_w"]
@@ -102,16 +115,21 @@ def pressure(row, c):
     ]
     if c["capacity"]:
         terms.append(row["messages"] / c["capacity"])
+    if c.get("network_limit"):
+        terms.append(row["network"] / c["network_limit"])
     return max(terms)
 
 
-def choose(c, meters, now, current, predicted):
+def choose(c, meters, now, current, predicted, feedback=None):
     arm = c["arm"]
-    risk = pressure(current if arm == "E4" else predicted, c)
+    risk = pressure(current if arm in ("E4", "E10R") else predicted, c)
     if ARMS[arm] != "adaptive" or not meters:
         return risk, {}
     # A configurable ingress ceiling is a testbed constraint, not observed saturation.
     risk = max(risk, pressure(current, c))
+    if arm in ("E10", "E10R"):
+        cpu = current["cpu"] if arm == "E10R" else max(current["cpu"], predicted["cpu"])
+        return risk, allocate(c, meters, now, risk, feedback, cpu / c["cpu_limit"])
     if arm in ("E4", "E5"):
         target = 60 if risk >= 1.2 else 10 if risk >= 1 else 1
         return risk, {

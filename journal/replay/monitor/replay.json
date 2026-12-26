@@ -2,7 +2,7 @@
   "uid": "meter-replay",
   "title": "Smart metering · MQTT receiver",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "timezone": "browser",
   "time": {
     "from": "now-15m",
@@ -732,6 +732,231 @@
           "refId": "A",
           "expr": "replay_control_bytes and on(job,instance) (time() - replay_last_update_seconds < 6)",
           "legendFormat": "Policy JSON bytes",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Active allocation by representation",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_planned_fft_meters and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "FFT requested",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_planned_summary_meters and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Moments requested",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Payload rate at the bridge",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_planned_payload_bytes_s and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Estimated in steady state",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_payload_bytes_s and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Received",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Spectral and moment coverage · samples",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 80,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_fft_samples and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "FFT",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "replay_summary_samples and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Moments",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "Mean retained harmonics per FFT frame",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 80,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_fft_mean_k and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "K excluding DC",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "Next 15 min peak · running MAE",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 88,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_peak_mae_w and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Scored at maturity",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "Missed commit deadlines · 1×",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 88,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_late_windows and on(job,instance) (time() - replay_last_update_seconds < 6)",
+          "legendFormat": "Windows",
           "datasource": {
             "type": "prometheus",
             "uid": "experiments"

@@ -16,6 +16,7 @@ import psycopg
 import pulsar
 import redis
 
+from allocator import Action, Feedback, estimates
 from controller import Forecast, Meter, choose
 from energy_live import Energy
 from watch import LAB, RUNS, credentials
@@ -103,6 +104,7 @@ def database():
         n integer, mean_w float8, sd_w float8, peak_w float8, summary boolean,
         energy_wh float8, prediction_wh float8, inference_ms float8,
         PRIMARY KEY(run_id,meter,bucket))""")
+    db.execute("ALTER TABLE meter_windows ADD COLUMN IF NOT EXISTS details jsonb")
     return db
 
 
@@ -122,7 +124,11 @@ class Study:
             self.command_bytes
         ) = 0
         self.threads = []
-        self.energy = Energy()
+        self.energy = Energy(c["arm"], c.get("peak_feedback", False))
+        self.fft_samples = self.fft_bins = self.fft_frames = self.moments = 0
+        self.peak_evals = self.peak_errors = self.late = 0
+        self.feedback = Feedback()
+        self.payload = 0
         model = c["model"]
         self.forecast = Forecast(None if model == "ewma" else RUNS / (model + ".json"))
         self.compressed = 0
@@ -218,6 +224,7 @@ class Study:
                     client.ack(msg.mid, msg.qos)
                     return
                 self.received += 1
+                self.payload += len(msg.payload)
 
             def ack(res, mid):
                 if res != pulsar.Result.Ok:
@@ -227,7 +234,11 @@ class Study:
                     with self.lock:
                         self.forwarded += 1
 
-            out = self.direct if "summary" in p or self.c["arm"] == "E3" else self.input
+            out = (
+                self.direct
+                if (self.c["arm"] == "E8" and "summary" in p) or self.c["arm"] == "E3"
+                else self.input
+            )
             out.send_async(msg.payload, ack, partition_key=p["meter"])
         except Exception as e:  # noqa: BLE001 - surfaced by check() on the main thread
             self.failed.append(e)
@@ -244,8 +255,10 @@ class Study:
             for r in self.energy.accept(p):
                 ready = r.pop("ready_ms")
                 self.db.execute(
-                    """INSERT INTO meter_windows VALUES
-                   (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    """INSERT INTO meter_windows
+                      (run_id,meter,bucket,arm,end_sample_ms,n,mean_w,sd_w,peak_w,summary,
+                       energy_wh,prediction_wh,inference_ms,details) VALUES
+                   (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
                     (
                         self.run,
                         r["meter"],
@@ -260,6 +273,27 @@ class Study:
                         r["energy_wh"],
                         r["prediction_wh"],
                         r["compute_ms"],
+                        json.dumps(
+                            {
+                                k: r[k]
+                                for k in (
+                                    "fft_samples",
+                                    "fft_bins",
+                                    "fft_frames",
+                                    "summary_samples",
+                                    "direct_spectral",
+                                    "encoding",
+                                    "reconstructed_peak_w",
+                                    "peak_prediction_w",
+                                    "peak_proxy_w",
+                                    "label_peak_w",
+                                    "matured_peak_error_w",
+                                    "matured_error_wh",
+                                    "slope_rms_w",
+                                )
+                            },
+                            allow_nan=False,
+                        ),
                     ),
                 )
                 stamp = now()
@@ -278,6 +312,17 @@ class Study:
                     self.windows += 1
                     self.latency = delay
                     self.compressed += int(r["summary"])
+                    self.feedback.observe(r)
+                    self.fft_samples += r["fft_samples"]
+                    self.fft_frames += r["fft_frames"]
+                    self.fft_bins += r["fft_bins"]
+                    self.moments += r["summary_samples"]
+                    self.late += r.get("missed", 0)
+                    if r["matured_peak_error_w"] is not None:
+                        err = abs(r["matured_peak_error_w"])
+                        self.meters[r["meter"]].peak_error = err
+                        self.peak_errors += err
+                        self.peak_evals += 1
                     if r["matured_error_wh"] is not None:
                         self.meters[r["meter"]].error = abs(r["matured_error_wh"])
             self.output.acknowledge(msg)
@@ -314,7 +359,7 @@ class Study:
     def monitor(self):
         c = self.c
         tick = 5 if c["speed"] == 1 else 1
-        prev = 0
+        prev = prev_payload = 0
         previous = time.monotonic()
         psutil.cpu_percent()
         net = psutil.net_io_counters()
@@ -340,22 +385,30 @@ class Study:
                     "latency": max(0, self.latency),
                     "meters": len(active),
                 }
+                payload_rate = (self.payload - prev_payload) / (t - previous)
+                prev_payload = self.payload
                 previous, prev, self.net = t, self.received, net_total
                 amounts = [stamp - m.at for m in active.values()]
                 predicted = self.forecast.predict(x)
-                risk, actions = choose(c, active, stamp, x, predicted)
+                risk, actions = choose(c, active, stamp, x, predicted, self.feedback)
                 commands = []
+                plan_stats = (
+                    estimates(actions, c) if c["arm"] in ("E10", "E10R") else {}
+                )
                 for k, s in actions.items():
                     m = active[k]
-                    if s == m.requested:
+                    action = s if isinstance(s, Action) else Action(s, summary=s == 600)
+                    if action == m.action:
                         continue
                     m.revision += 1
                     m.changed = stamp
-                    m.requested = s
+                    m.requested = action.interval
+                    m.action = action
                     command = {
                         "version": m.revision,
-                        "interval": s,
-                        "summary": s == 600,
+                        "interval": action.interval,
+                        "summary": action.summary,
+                        "k": action.k,
                         "expires_ms": stamp
                         + int(1000 * (c["seconds"] / c["speed"] + c["ramp"] + 120)),
                     }
@@ -396,8 +449,23 @@ class Study:
                 applied=applied,
                 window_count=self.windows,
                 edge_windows=self.compressed,
+                payload_bytes_s=payload_rate,
+                fft_samples=self.fft_samples,
+                fft_frames=self.fft_frames,
+                fft_bins=self.fft_bins,
+                summary_samples=self.moments,
+                peak_evaluations=self.peak_evals,
+                profiled_costs=len(self.feedback.times),
+                profiled_errors=len(self.feedback.errors),
+                **plan_stats,
                 control_bytes=self.command_bytes,
             )
+            if self.peak_evals:
+                row["peak_mae_w"] = self.peak_errors / self.peak_evals
+            if self.fft_frames:
+                row["fft_mean_k"] = self.fft_bins / self.fft_frames
+            if c["speed"] == 1:
+                row["late_windows"] = self.late
             if c["speed"] == 1 and amounts:
                 row.update(
                     age_violations=sum(a > c["max_age"] * 1000 for a in amounts),
