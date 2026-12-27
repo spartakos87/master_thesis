@@ -11,10 +11,11 @@ from pathlib import Path
 import numpy as np
 
 from capture_input import CAPTURE, read_capture
+from edge_features import extract
 from spectral import PeakForecaster, describe
 
 
-def variants(x, sizes):
+def variants(x, sizes, controls=False):
     mean = float(x.mean())
     yield "raw", 0, {"p_w": x.tolist()}, False
     yield "dc", 0, {"summary": {"n": 600, "mean_w": mean, "sd_w": 0}}, False
@@ -24,6 +25,20 @@ def variants(x, sizes):
         {"summary": {"n": 600, "mean_w": mean, "sd_w": float(x.std(ddof=1))}},
         False,
     )
+    if controls:
+        yield (
+            "features30",
+            0,
+            {"frames": [{"features": extract(a)} for a in x.reshape(-1, 30)]},
+            False,
+        )
+        yield (
+            "raw30",
+            0,
+            {"frames": [{"p_w": a.tolist()} for a in x.reshape(-1, 30)]},
+            False,
+        )
+        yield "persistence", 0, {"p_w": x.tolist()}, False
     freq = np.fft.rfft(x, norm="forward")
     for k in sizes:
         bins = [[float(v.real), float(v.imag)] for v in freq[1 : k + 1]]
@@ -32,7 +47,7 @@ def variants(x, sizes):
         yield "direct", k, obj, True
 
 
-def assess(values, start, sizes):
+def assess(values, start, sizes, controls=False):
     """Update after observing each delayed label. Reset all history at gaps."""
     count = len(values) // 600
     if (
@@ -56,12 +71,28 @@ def assess(values, start, sizes):
         label = (
             float(max(values[stop - 1200 : stop - 300])) if consecutive >= 2 else None
         )
-        for method, k, packet, direct in variants(x, sizes):
+        for method, k, packet, direct in variants(x, sizes, controls):
             key = (method, k)
             if key not in models:
                 models[key] = PeakForecaster()
-            w = describe(packet, direct)
+            # Match FleetWindows.Join, which coalesces adjacent raw frames.
+            decoded = (
+                {"p_w": [v for part in packet["frames"] for v in part["p_w"]]}
+                if method == "raw30"
+                else packet
+            )
+            w = describe(decoded, direct)
             forecast, error = models[key].step(w, label)
+            if method == "persistence":
+                forecast = w.peak
+                if label is not None:
+                    error = pending[key, j - 2]["prediction_w"] - label
+            if method == "raw":
+                baseline = forecast
+            if method in ("features30", "raw30") and not math.isclose(
+                forecast, baseline, rel_tol=1e-8, abs_tol=1e-6
+            ):
+                raise ValueError("Exact-feature forecast mismatch")
             if error is not None:
                 origin = pending.pop((key, j - 2))
                 yield {**origin, "actual_w": label, "error_w": error}
@@ -119,7 +150,7 @@ def main():
     parser.add_argument("--bins", type=int, nargs="+", default=[1, 4, 8, 16, 32, 64])
     args = parser.parse_args()
     meta, x = read_capture(args.capture)
-    rows = list(assess(x, meta["start_unix"], args.bins))
+    rows = list(assess(x, meta["start_unix"], args.bins, controls=True))
     if not rows:
         parser.error("No three consecutive complete ten-minute windows")
     root = (
@@ -137,6 +168,9 @@ def main():
             writer = csv.DictWriter(out, fieldnames=table[0].keys())
             writer.writeheader()
             writer.writerows(table)
+    from paper_report import measured
+
+    measured(root)
     print(root)
     if not any(r["split"] == "test" for r in rows):
         print("No complete target in the final 20%. Do not claim test-set accuracy.")

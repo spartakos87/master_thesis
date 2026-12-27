@@ -78,12 +78,21 @@ func encodeSpectrum(x []float64, k int) *spectrum {
 }
 
 func spectralArm(arm string) bool {
-	return arm == "E9" || arm == "E10" || arm == "E10R" || arm == "E11"
+	return arm == "E9" || selective(arm) || arm == "E11"
 }
-func selective(arm string) bool { return arm == "E10" || arm == "E10R" }
-func validPeriod(n int) bool    { return n == 10 || n == 30 || n == 60 || n == 300 || n == window }
+func selective(arm string) bool {
+	switch arm {
+	case "E10", "E10R", "E13", "E14", "E15", "OPT", "OPT-R", "OPT-F", "OPT-FR":
+		return true
+	}
+	return false
+}
+func validPeriod(n int) bool { return n == 10 || n == 30 || n == 60 || n == 300 || n == window }
 
 func (p policy) valid(arm string) bool {
+	if p.Features {
+		return (arm == "OPT-F" || arm == "OPT-FR") && p.K == 0 && !p.Summary && validPeriod(p.Interval)
+	}
 	if p.K < 0 || p.K > p.Interval/2 || p.Summary && p.K != 0 {
 		return false
 	}

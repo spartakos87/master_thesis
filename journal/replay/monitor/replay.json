@@ -963,6 +963,204 @@
           }
         }
       ]
+    },
+    {
+      "id": 25,
+      "title": "Decision time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 96,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_decision_ms and on(job,instance) (time() - replay_last_update_seconds < 10)",
+          "legendFormat": "Decision time",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "title": "Feasible OPT plan",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 96,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_solver_feasible and on(job,instance) (time() - replay_last_update_seconds < 10)",
+          "legendFormat": "Feasible OPT plan",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "Share of meters above age limit",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 104,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_age_violation_fraction and on(job,instance) (time() - replay_last_update_seconds < 10)",
+          "legendFormat": "Share of meters above age limit",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "title": "Meters assigned to exact features",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 104,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_planned_feature_meters and on(job,instance) (time() - replay_last_update_seconds < 10)",
+          "legendFormat": "Meters assigned to exact features",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "title": "Projected mean excess error",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 112,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_planned_excess_w and on(job,instance) (time() - replay_last_update_seconds < 10)",
+          "legendFormat": "Projected mean excess error",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "title": "E17 quota active",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "experiments"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 112,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "replay_limited and on(job,instance) (time() - replay_last_update_seconds < 10)",
+          "legendFormat": "E17 quota active",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "experiments"
+          }
+        }
+      ]
     }
   ]
 }

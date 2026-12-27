@@ -105,6 +105,8 @@ func shape(r *rand.Rand, wh float64) [30]float64 {
 }
 
 type packet struct {
+	Features  *features `json:"features,omitempty"`
+	Packed    *packed   `json:"packed,omitempty"`
 	FFT       *spectrum `json:"fft,omitempty"`
 	Label     *float64  `json:"label_peak_w,omitempty"`
 	Summary   *moments  `json:"summary,omitempty"`
@@ -142,6 +144,9 @@ func (c config) plan(days []day, id int) plan {
 	var join time.Duration
 	if c.ramp > 0 {
 		join = time.Duration(timing.Int64N(int64(c.ramp)))
+		if c.burst > 0 && rand.New(rand.NewPCG(c.seed^0x4ab1, uint64(id))).Float64() < c.burst {
+			join = c.ramp - c.ramp/10 + join/10
+		}
 	}
 	period := time.Second
 	if c.mode == "interval" {
@@ -187,6 +192,11 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 			active = policy{Interval: c.chunk, K: c.k}
 			pkt.Reporting = c.chunk
 		}
+	}
+	if c.arm == "E12" || c.arm == "B30Z" || c.arm == "B30" {
+		pkt.Version = 2
+		pkt.Reporting = c.chunk
+		active = policy{Interval: c.chunk, Features: c.arm == "E12"}
 	}
 	var last float64
 	for sec := 0; sec < c.seconds(); sec += period {
@@ -255,12 +265,12 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		}
 		// Fixed spectral encoders, like adaptive encoders, cannot start
 		// processing before the last sample of the frame is available.
-		if (c.arm == "E9" || c.arm == "E11") && p.clock != nil {
+		if (c.arm == "E9" || c.arm == "E11" || c.arm == "E12" || c.arm == "B30Z") && p.clock != nil {
 			if err := waitUntil(p.clock, due); err != nil {
 				return err
 			}
 		}
-		if active.Summary || active.K > 0 {
+		if active.Summary || active.K > 0 || active.Features || c.arm == "B30Z" {
 			if len(pkt.Power) != active.Interval {
 				return fmt.Errorf("partial encoded frame")
 			}
@@ -270,7 +280,16 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 			}
 			ref.fullBytes += len(full)
 			t := time.Now()
-			if active.Summary {
+			if active.Features {
+				pkt.Features = extract(pkt.Power)
+				ref.featureSamples += len(pkt.Power)
+				m.features += len(pkt.Power)
+			} else if c.arm == "B30Z" {
+				pkt.Packed, err = pack(pkt.Power)
+				if err != nil {
+					return err
+				}
+			} else if active.Summary {
 				var chunkStats reference
 				for _, v := range pkt.Power {
 					chunkStats.add(v)
@@ -290,7 +309,7 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 			ref.encodeNS += time.Since(t).Nanoseconds()
 		}
 		power := pkt.Power
-		if pkt.Summary != nil || pkt.FFT != nil {
+		if pkt.Summary != nil || pkt.FFT != nil || pkt.Features != nil || pkt.Packed != nil {
 			pkt.Power = nil
 		}
 		body, err := json.Marshal(pkt)
@@ -303,7 +322,7 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		recordWire(wire, body)
 		if c.arm != "" {
 			ref.wireBytes += len(body)
-			if pkt.Summary == nil && pkt.FFT == nil {
+			if pkt.Power != nil {
 				ref.fullBytes += len(body)
 			}
 			if (sec+1)%window == 0 {
@@ -313,6 +332,7 @@ func (c config) generate(name string, p plan, origin time.Time, m *meterStats, e
 		}
 		m.packets++
 		m.bytes += len(body)
+		pkt.Features, pkt.Packed = nil, nil
 		pkt.Power = power[:0]
 		pkt.Summary, pkt.FFT, pkt.Label = nil, nil, nil
 	}

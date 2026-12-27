@@ -90,6 +90,11 @@ def score(c, src, data, path, failures):
     compressed = [r for r in reference.values() if r["summary"] == "true"]
     moments = sum(int(v["summary_samples"]) for v in reference.values())
     spectral = sum(int(v["fft_samples"]) for v in reference.values())
+    features = sum(int(v.get("feature_samples", 0)) for v in reference.values())
+    if features != src.get("feature_samples", 0) or (
+        c["arm"] == "E12" and features != n * 600
+    ):
+        failures.append("Feature encoding counts differ")
     frames = sum(int(v["fft_frames"]) for v in reference.values())
     bins = sum(int(v["fft_bins"]) for v in reference.values())
     if moments != src["summarized_samples"] or spectral != src.get("fft_samples", 0):
@@ -107,8 +112,10 @@ def score(c, src, data, path, failures):
         fft_bins=bins,
         fft_coverage=spectral / (600 * n),
         summary_windows=len(compressed),
-        raw_samples=src["samples"] - moments - spectral,
-        raw_coverage=1 - (moments + spectral) / (600 * n),
+        feature_samples=features,
+        feature_coverage=features / (600 * n),
+        raw_samples=src["samples"] - moments - spectral - features,
+        raw_coverage=1 - (moments + spectral + features) / (600 * n),
         avoided_payload_bytes=saved,
         commands=len(data.get("policies", [])),
         predictions=sum(r["prediction_wh"] is not None for r in forecasts),
@@ -122,7 +129,7 @@ def score(c, src, data, path, failures):
         )
     elif c["arm"] in ("E10", "E10R"):
         extra["warning"] = "No FFT frame. This run cannot establish FFT utility."
-    if spectral or moments:
+    if spectral or moments or features or c["arm"] == "B30Z":
         extra["encode_total_ms"] = (
             sum(int(v["encode_ns"]) for v in reference.values()) / 1e6
         )
@@ -227,7 +234,14 @@ def score(c, src, data, path, failures):
     for (k, i), r in keyed.items():
         ref = reference[k, i]
         if (
-            r["n"] != 600
+            int(ref.get("feature_samples", 0)) != r.get("feature_samples", 0)
+            or (
+                not r["summary"]
+                and not r["fft_samples"]
+                and "slope_rms_w" in ref
+                and abs(r["slope_rms_w"] - float(ref["slope_rms_w"])) > 1e-6
+            )
+            or r["n"] != 600
             or int(ref["n"]) != 600
             or int(ref["generated_ms"]) != r["generated_ms"]
             or (ref["summary"] == "true") != r["summary"]
@@ -333,6 +347,89 @@ def score(c, src, data, path, failures):
                 extra["resource_mae_" + k] = statistics.mean(
                     abs(r["pred_" + k] - y[k]) for r, y in pairs
                 )
+    # Controller timing, active policy exposure and forecast alarms.
+    for field in (
+        "decision_ms",
+        "solver_ms",
+        "planned_excess_w",
+        "plan_peak_queue",
+        "applied_delay_ms",
+    ):
+        vals = [r[field] for r in res if field in r and r.get("meters")]
+        if vals:
+            base = field.removesuffix("_ms")
+            extra[base + "_p95" + ("_ms" if field.endswith("_ms") else "")] = pct(
+                vals, 0.95
+            )
+            extra[base + "_max"] = max(vals)
+    quality = [r for r in data.get("meter_quality", []) if r["observed_ticks"]]
+    if quality:
+        rates = [r["stale_ticks"] / r["observed_ticks"] for r in quality]
+        extra.update(
+            worst_meter_age_violation=max(rates),
+            p90_meter_age_violation=pct(rates, 0.90),
+            p90_reduced_share=pct(
+                [r["reduced_ticks"] / r["observed_ticks"] for r in quality], 0.90
+            ),
+        )
+    solver = [r for r in res if "solver_feasible" in r]
+    if solver:
+        extra.update(
+            solver_timeouts=sum(r["solver_timeout"] for r in solver),
+            solver_violation_fraction=statistics.mean(
+                1 - r["solver_feasible"] for r in solver
+            ),
+            solver_fallbacks=sum(r["solver_fallback"] for r in solver),
+        )
+    if c.get("quota"):
+        limits = data.get("quota", [])
+        if [r["limited"] for r in limits] != [1, 0]:
+            failures.append("Unverified quota cycle")
+        else:
+            start, end = [r["epoch_ms"] for r in limits]
+            extra["quota_duration_s"] = (end - start) / 1000
+            extra["quota_missed"] = sum(
+                r["missed"] for r in forecasts if start <= r["generated_ms"] < end
+            )
+            extra["quota_expected"] = sum(
+                start <= r["generated_ms"] < end for r in forecasts
+            )
+            extra["recovery_censored"] = 1
+            stable = []
+            for r in res:
+                if r["epoch_ms"] < end:
+                    continue
+                if (
+                    r["backlog"] <= c["backlog_limit"]
+                    and r["latency"] <= c["deadline_ms"]
+                ):
+                    stable.append(r["epoch_ms"])
+                    if len(stable) >= 3:
+                        extra.update(
+                            recovery_s=(stable[0] - end) / 1000, recovery_censored=0
+                        )
+                        break
+                else:
+                    stable.clear()
+    if c["speed"] == 1 and pairs and "cpu_limit" in c:
+        from controller import pressure
+
+        outcomes = [
+            (
+                pressure({k: x["pred_" + k] for k in FEATURES}, c) >= 1,
+                pressure(y, c) >= 1,
+            )
+            for x, y in pairs
+        ]
+        hits = sum(p and y for p, y in outcomes)
+        alarms = sum(p for p, y in outcomes)
+        events = sum(y for p, y in outcomes)
+        extra["resource_alarm_false_positives"] = alarms - hits
+        extra["resource_alarm_misses"] = events - hits
+        if alarms:
+            extra["resource_alarm_precision"] = hits / alarms
+        if events:
+            extra["resource_alarm_recall"] = hits / events
     extra["durable_coverage"] = len(forecasts) / n
     extra["total_json_bytes"] = src["payload_bytes"] + pipe["control_bytes"]
     return extra

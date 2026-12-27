@@ -25,6 +25,11 @@ ARMS = {
     "E10": "adaptive",
     "E10R": "adaptive",
     "E11": "micro",
+    **{a: "micro" for a in ("B30", "B30Z", "E12")},
+    **{
+        a: "adaptive"
+        for a in ("E13", "E14", "E15", "E16", "OPT", "OPT-R", "OPT-F", "OPT-FR")
+    },
 }
 
 
@@ -42,6 +47,12 @@ class Meter:
     requested: int = 1
     revision: int = 0
     observed: int = 0
+    age_checks: int = 0
+    age_exceed: int = 0
+    reduced_ticks: int = 0
+    first_seen: int = 0
+    reduced_since: int = 0
+    reduced_share: float = 0.0
     actual: int = 1
 
     def ingest(self, p):
@@ -53,7 +64,21 @@ class Meter:
         self.at = p["generated_unix_ms"]
         self.actual = p.get("reporting_s", 1)
         self.observed = p.get("policy", 0)
-        if "fft" in p:
+        if "features" in p:
+            from edge_features import check
+
+            f = check(p["features"])
+            count = f["n"]
+            self.value = f["last_w"]
+            self.variation = math.sqrt(f["s"] / max(1, count - 1))
+        elif "packed" in p:
+            from edge_features import unpack
+
+            samples = unpack(p["packed"])
+            count = len(samples)
+            self.value = float(samples[-1])
+            self.variation = float(samples.std())
+        elif "fft" in p:
             from spectral import harmonic_power, spectrum_values
 
             count, self.value, coeff = spectrum_values(p["fft"])
@@ -120,14 +145,28 @@ def pressure(row, c):
     return max(terms)
 
 
-def choose(c, meters, now, current, predicted, feedback=None):
+def choose(c, meters, now, current, predicted, feedback=None, telemetry=None):
+    if telemetry is None:
+        telemetry = {}
     arm = c["arm"]
-    risk = pressure(current if arm in ("E4", "E10R") else predicted, c)
+    risk = pressure(
+        current if arm in ("E4", "E10R", "E16", "OPT-R", "OPT-FR") else predicted, c
+    )
     if ARMS[arm] != "adaptive" or not meters:
         return risk, {}
     # A configurable ingress ceiling is a testbed constraint, not observed saturation.
     risk = max(risk, pressure(current, c))
-    if arm in ("E10", "E10R"):
+    if arm.startswith("OPT"):
+        from optimisation import optimise
+
+        return risk, optimise(
+            c, meters, now, risk, current, predicted, feedback, telemetry
+        )
+    if arm == "E16":
+        from optimisation import rate_control
+
+        return risk, rate_control(c, meters, current, feedback, telemetry)
+    if arm in ("E10", "E10R", "E13", "E14", "E15"):
         cpu = current["cpu"] if arm == "E10R" else max(current["cpu"], predicted["cpu"])
         return risk, allocate(c, meters, now, risk, feedback, cpu / c["cpu_limit"])
     if arm in ("E4", "E5"):

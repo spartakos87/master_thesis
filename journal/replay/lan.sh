@@ -132,20 +132,26 @@ case ${1:-} in
        else
          docker compose -f monitor/compose.yaml down
        fi ;;
-  stack|stack-down)
+  stack|quota-stack|stack-down)
        [[ -f "$lab/client/broker" ]] || fail "Start the LAN broker first."
        mkdir -p ../runs/replay
        [[ -f "$lab/study-password" ]] || openssl rand -hex 24 > "$lab/study-password"
        STUDY_PASSWORD=$(cat "$lab/study-password")
        export STUDY_PASSWORD
-       if [[ $1 == stack ]]; then
-         docker compose -f study_stack.yaml build jobmanager
-         docker compose -f study_stack.yaml up -d
+       if [[ $1 != stack-down ]]; then
+         compose=(docker compose -f study_stack.yaml)
+         if [[ $1 == quota-stack ]]; then compose+=(-f quota.yaml); fi
+         "${compose[@]}" build jobmanager
+         "${compose[@]}" up -d
          docker compose -f study_stack.yaml cp jobmanager:/opt/fleet.jar ../runs/replay/fleet.jar
          python3 stream_study.py
        else
          docker compose -f study_stack.yaml down
        fi ;;
+  report) shift
+       exec python3 paper_report.py "$@" ;;
+  calibrate) shift
+       exec python3 cost_fit.py "$@" ;;
   fit) shift
        exec python3 resource_fit.py "$@" ;;
   study) shift
@@ -161,5 +167,5 @@ case ${1:-} in
        printf 'Results: %s/%s\n' "$PWD" "$out" >&2
        go build -o ../runs/replay/fleet .
        ../runs/replay/fleet "$@" -broker "$MQTT_TEST_BROKER" | tee "$out/summary.json" ;;
-  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags] | suite [campaign flags] | study [--arms E1 ... E11 E10R] | fit | stack | stack-down | dashboard | dashboard-down" ;;
+  *) fail "Usage: bash lan.sh broker IP [docker|native] | check | run [replay flags] | suite [campaign flags] | study [--profile iot-pilot|full|e17] | report DIR | calibrate | fit | quota-stack | stack | stack-down | dashboard | dashboard-down" ;;
 esac

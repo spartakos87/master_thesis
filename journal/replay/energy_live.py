@@ -90,6 +90,7 @@ class Energy:
             "matured_peak_error_w": peak_error,
             "label_peak_w": label,
             "fft_samples": window.fft_samples,
+            "feature_samples": window.feature_samples,
             "fft_frames": window.fft_frames,
             "fft_bins": window.bins,
             "summary_samples": window.summary_samples,

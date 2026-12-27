@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from allocator import PERIODS
+from edge_features import coalesce
 
 
 def spectrum_values(frame):
@@ -56,22 +57,37 @@ class Window:
     bins: int
     summary_samples: int
     encoding: str | None
+    feature_samples: int = 0
 
 
 def describe(packet, direct=False):
     """Pool within-frame and between-frame moments without mixing units."""
-    if "frames" in packet and any(k in packet for k in ("fft", "p_w", "summary")):
+    if "frames" in packet and any(
+        k in packet for k in ("fft", "p_w", "summary", "features", "packed")
+    ):
         raise ValueError("Mixed wire formats")
     frames = packet.get("frames", [packet])
+    n_features = sum(f["features"]["n"] for f in frames if "features" in f)
+    packed = any("packed" in f for f in frames)
+    if any("features" in f for f in frames) or packed:
+        frames = coalesce(frames)
     count = summary = fft = bins = nframes = 0
     avg = m2 = roughness = 0.0
     highest = proxy = -math.inf
     encodings = set()
     for part in frames:
-        if sum(k in part for k in ("fft", "p_w", "summary")) != 1:
+        if sum(k in part for k in ("fft", "p_w", "summary", "features", "packed")) != 1:
             raise ValueError("Expected one representation per frame")
         samples = None
-        if "fft" in part:
+        if "features" in part:
+            f = part["features"]
+            n, mean = f["n"], f["mean_w"]
+            var = f["m2"] / n
+            roughness += f["s"] + (f["first_w"] - f["last_w"]) ** 2
+            highest = max(highest, f["max_w"])
+            proxy = max(proxy, highest)
+            encodings.add("packed" if packed else "features")
+        elif "fft" in part:
             n, mean, coeff = spectrum_values(part["fft"])
             encodings.add(f"fft-{n}-{len(coeff)}")
             fft += n
@@ -118,7 +134,7 @@ def describe(packet, direct=False):
             roughness += float(np.sum(np.diff(samples, prepend=samples[-1]) ** 2))
             highest = max(highest, float(samples.max()))
             proxy = max(proxy, highest)
-        else:
+        elif "features" not in part:
             # This feature is a proxy, never treated as measured peak power.
             proxy = max(proxy, mean + 2 * math.sqrt(var))
         # Chan's pooled variance avoids cancellation for flat loads.
@@ -141,6 +157,7 @@ def describe(packet, direct=False):
         bins,
         summary,
         encodings.pop() if len(encodings) == 1 else None,
+        n_features,
     )
 
 

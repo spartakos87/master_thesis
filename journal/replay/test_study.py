@@ -24,7 +24,8 @@ def readings(messages):
 class Tests(unittest.TestCase):
     def test_plans(self):
         for profile, n in [
-            ("full", 120),
+            ("classic-full", 120),
+            ("full", 15 * len(campaign.PAPER)),
             ("smoke", 8),
             ("accuracy", 8),
             ("calibration", 8),

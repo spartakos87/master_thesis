@@ -19,7 +19,16 @@ There are **two separate forecasts**. The first predicts infrastructure demand 6
 3. The allocator protects meters near their age limit or window close. It ranks the others by variation, known errors, age and recent changes. It first lengthens full-sample batches. If the estimated byte budget remains tight, it reduces the number of retained Fourier coefficients and may admit limited summaries under severe pressure.
 4. The present loss proxy uses `1 / (K + 1)` for K non-DC coefficients and 1 for a summary. Pooled error and elapsed computation time adjust the penalty where feedback is available. The estimates are heuristic. The code records requested actions and observed traffic separately.
 
-The following **OPT** design is a proposed extension. It adds measured costs for each action, estimates the effect on future peak error and accounts for several resource constraints jointly. **OPT-R** uses the identical solver with current resource estimates. Keep E10 and E10R unchanged as benchmarks.
+**OPT** and **OPT-R** are implemented in [optimisation.py](../../../journal/replay/optimisation.py). The same solver uses either current and predicted pressure or current pressure alone. **OPT-F** and **OPT-FR** also allow exact feature frames. The baseline allocator remains available as E10 and E10R. See the [run guide](../../../journal/replay/PAPER.md) for paired runs and the offline solver check.
+
+### Implementation and interpretation
+
+The mathematical model below describes the design. The online version uses a bounded approximation with the following explicit assumptions.
+
+- An action consumes average messages/s, incoming JSON bytes/s, estimated CPU milliseconds/s, a share of the error allowance in watts and a summary slot if applicable. Twelve five-second bins model phase-dependent arrivals for a queue check. The implementation uses absolute action costs and reserves capacity for growth. The configured limits on incoming JSON exclude commands. The outcome includes command bytes.
+- The deadline term uses a clipped delay score based on current and predicted latency, alignment and time left in the window. It is a proxy for the probability in the formulation. A calibrated probability would require independent overload records. The planning model assumes aligned reporting at the selected period. Actual command delays, in-flight packets and end-of-window bursts must be checked in the telemetry.
+- [cost_fit.py](../../../journal/replay/cost_fit.py) estimates excess error in three variability bands on the training portion of a measured trace. Per-frame CPU time is a local Python proxy and JSON includes an envelope estimate. Without this file the defaults are heuristic. Delayed errors are pooled by observed encoding. Mixed encodings without attribution are skipped.
+- The vectorised solver performs at most twelve repair passes, checks its time budget between passes and flags time overruns. It checks a still-legal prior plan on failure. If no feasible assignment is found, the best available repair is marked as a fallback. The objective gap can be evaluated against a separate offline MILP for up to 100 meters. Restricted mixed-integer repairs inside the live control loop and the optional swapping pass below remain possible refinements.
 
 ## 1. Construct the action menu
 
@@ -28,7 +37,7 @@ An action `a = (T, representation, K)` specifies the next reporting interval T i
 | Option | Information sent | Decision rule |
 |---|---|---|
 | Raw or batched raw | All ordered samples, sent every 1, 10, 30, 60, 300 or 600 s | Try full batches first when the limiting resource is message handling. The samples survive, although recent observations wait longer. |
-| Exact features, proposed E12 | Count, mean, centred sum of squares, maximum, first and last samples and internal squared differences | Prefer this if it preserves the model inputs and uses less of the constrained resource. Use the [merge rule](../Experiments/README.md#4-order-of-execution) in the experimental protocol. |
+| Exact features, E12 | Count, mean, centred sum of squares, maximum, first and last samples and internal squared differences | Prefer this if it preserves the model inputs and uses less of the constrained resource. Use the [merge rule](../Experiments/README.md#4-order-of-execution) in the experimental protocol. |
 | Fourier | Mean and the first K complex coefficients with phase, where `1 ≤ K ≤ floor(T / 2)` | Consider a short list of valid K values. Include FFT and decoding costs. Discard dominated encodings. Truncation can hide peaks. |
 | Moments | Count, mean and sample SD | Use only where application requirements allow approximate features. The E8 whole-window fallback needs a separate relaxed age policy. |
 

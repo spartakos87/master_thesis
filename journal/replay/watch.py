@@ -41,6 +41,8 @@ def provision():
             *BASE.parent.glob("flink/*.java"),
             BASE.parent / "data/hourly/Shelly_next_hour.csv",
             BASE / "lan.sh",
+            BASE / "quota.yaml",
+            BASE / "study_stack.yaml",
         ]
     ):
         code.update(path.read_bytes())
@@ -169,7 +171,7 @@ def watch(stack):
     def emit(row):
         with lock:
             print(json.dumps(row, allow_nan=False), flush=True)
-            if row["event"] in ("forecasts", "policies"):
+            if row["event"] in ("forecasts", "policies", "oracle", "meter_quality"):
                 return
             metrics.update(
                 {k: v for k, v in row.items() if k not in ("event", "epoch_ms")}
@@ -249,6 +251,10 @@ def watch(stack):
 if __name__ == "__main__":
     if sys.argv[1] == "build":
         print(json.dumps(provision()))
+    elif sys.argv[1] == "clock":
+        print("ready", flush=True)
+        for _ in sys.stdin:
+            print(time.time_ns(), flush=True)
     elif sys.argv[1] == "install":
         raw = sys.stdin.buffer.read()
         json.loads(raw)

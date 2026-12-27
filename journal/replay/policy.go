@@ -15,6 +15,7 @@ import (
 
 // Per-connection inbox. The MQTT callback never mutates a buffer being sent.
 type policy struct {
+	Features bool  `json:"features,omitempty"`
 	K        int   `json:"k,omitempty"`
 	Version  int64 `json:"version"`
 	Interval int   `json:"interval"`
@@ -66,6 +67,8 @@ type moments struct {
 }
 type reference struct {
 	moments
+	featureSamples                              int
+	first, last, diffs                          float64
 	peak, firstHalf                             float64
 	fftSamples, fftFrames, bins, summarySamples int
 	encodeNS                                    int64
@@ -75,6 +78,12 @@ type reference struct {
 }
 
 func (r *reference) add(v float64) {
+	if r.N == 0 {
+		r.first = v
+	} else {
+		r.diffs += (v - r.last) * (v - r.last)
+	}
+	r.last = v
 	r.N++
 	diff := v - r.Mean
 	r.Mean += diff / float64(r.N)
@@ -85,6 +94,7 @@ func (r *reference) add(v float64) {
 	}
 }
 func (r *reference) finish(t int64) {
+	r.diffs = math.Sqrt((r.diffs + (r.first-r.last)*(r.first-r.last)) / float64(r.N))
 	r.at = t
 	r.SD = math.Sqrt(max(0, r.SD) / float64(r.N-1))
 }

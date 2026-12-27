@@ -29,7 +29,7 @@ type config struct {
 	feedback                         bool
 	seed                             uint64
 	duration, ramp                   time.Duration
-	speed, jump                      float64
+	speed, jump, burst               float64
 	tlsConfig                        *tls.Config
 }
 
@@ -46,6 +46,9 @@ func (c config) validate() error {
 	if c.duration < time.Second || c.duration > 24*time.Hour || c.duration%time.Second != 0 {
 		return fmt.Errorf("use whole seconds between 1s and 24h")
 	}
+	if !(c.burst >= 0 && c.burst <= 1) || c.burst > 0 && c.ramp < time.Second {
+		return fmt.Errorf("invalid burst fraction or ramp")
+	}
 	if c.ramp < 0 || c.ramp > 24*time.Hour || !(c.speed >= 1 && c.speed <= 1e6) {
 		return fmt.Errorf("check ramp (0..24h) and speed (1..1000000)")
 	}
@@ -56,7 +59,11 @@ func (c config) validate() error {
 		required := map[string]string{
 			"E1": "raw", "E2": "micro", "E3": "batch",
 			"E4": "adaptive", "E5": "adaptive", "E6": "adaptive", "E7": "adaptive", "E8": "adaptive",
+			"B30": "micro", "B30Z": "micro", "E12": "micro", "E13": "adaptive", "E14": "adaptive", "E15": "adaptive", "E16": "adaptive", "OPT": "adaptive", "OPT-R": "adaptive", "OPT-F": "adaptive", "OPT-FR": "adaptive",
 			"E9": "micro", "E10": "adaptive", "E10R": "adaptive", "E11": "micro",
+		}
+		if (c.arm == "B30" || c.arm == "B30Z" || c.arm == "E12") && c.chunk != 30 {
+			return fmt.Errorf("fixed controls use 30-second frames")
 		}
 		if selective(c.arm) && (c.k < 1 || c.k > window/2) {
 			return fmt.Errorf("invalid adaptive FFT ceiling")
@@ -77,7 +84,7 @@ func (c config) validate() error {
 		}
 	case "adaptive":
 		if c.arm == "" {
-			return fmt.Errorf("adaptive requires E4..E8, E10 or E10R")
+			return fmt.Errorf("adaptive requires a study arm")
 		}
 	case "batch":
 		if c.seconds()%window != 0 {
@@ -97,11 +104,11 @@ func (c config) validate() error {
 }
 
 type meterStats struct {
-	packets, samples, bytes, acks int
-	digest, wire                  [32]byte
-	windows                       []reference
-	summarized, spectral          int
-	dispatch, puback              delays
+	packets, samples, bytes, acks  int
+	digest, wire                   [32]byte
+	windows                        []reference
+	summarized, spectral, features int
+	dispatch, puback               delays
 }
 
 type delays struct {
@@ -128,6 +135,7 @@ func (d *delays) merge(m delays) {
 
 type report struct {
 	Captured   bool   `json:"captured_1hz"`
+	Features   int    `json:"feature_samples"`
 	Spectral   int    `json:"fft_samples"`
 	Wire       string `json:"wire_sha256"`
 	Summarized int    `json:"summarized_samples"`
@@ -219,6 +227,7 @@ func replay(ctx context.Context, c config, days []day) (report, error) {
 		fmt.Fprintf(h, "%d:", c.first+i)
 		h.Write(m.digest[:])
 		wire.Write(m.wire[:])
+		out.Features += m.features
 		out.Summarized += m.summarized
 		out.Spectral += m.spectral
 		out.Samples += m.samples
@@ -275,9 +284,10 @@ func run() error {
 	flag.IntVar(&c.first, "first", 1, "first meter number for splitting work across hosts")
 	flag.Uint64Var(&c.seed, "seed", 2026, "repeatable signal and timing")
 	flag.DurationVar(&c.duration, "duration", 15*time.Minute, "event time per meter, up to 24h")
+	flag.Float64Var(&c.burst, "burst-fraction", 0, "fraction of joins concentrated in the last tenth of the ramp")
 	flag.DurationVar(&c.ramp, "ramp", 10*time.Second, "random connection spread in wall time")
 	flag.Float64Var(&c.speed, "speed", 1, "MQTT time multiplier, 1 for real-time replay")
-	flag.StringVar(&c.arm, "arm", "", "study arm E1..E11 or E10R")
+	flag.StringVar(&c.arm, "arm", "", "study arm E1..E16, E10R, B30, B30Z or OPT variants")
 	flag.IntVar(&c.k, "fft-k", 16, "fixed non-DC Fourier bins (E9/E11) or ceiling (E10/E10R)")
 	flag.BoolVar(&c.feedback, "peak-feedback", false, "include delayed truth for the forecast issued two windows ago")
 	flag.StringVar(&c.mode, "mode", "raw", "raw, micro, hybrid, batch (synthetic W) or interval (recorded Wh)")

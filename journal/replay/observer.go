@@ -23,11 +23,11 @@ type reception struct {
 
 type receiver struct {
 	sync.Mutex
-	c                                                                                     config
-	names                                                                                 map[string]int
-	seen                                                                                  []reception
-	packets, samples, bytes, duplicates, errors, negative, complete, summarized, spectral int
-	freshness, age                                                                        delays
+	c                                                                                               config
+	names                                                                                           map[string]int
+	seen                                                                                            []reception
+	packets, samples, bytes, duplicates, errors, negative, complete, summarized, spectral, features int
+	freshness, age                                                                                  delays
 }
 
 func newReceiver(c config) *receiver {
@@ -63,6 +63,21 @@ func (r *receiver) take(body []byte, now int64) {
 		return
 	}
 	values := p.Power
+	if (p.Packed != nil) != (r.c.arm == "B30Z") || (r.c.arm == "E12" && p.Features == nil) {
+		r.errors++
+		return
+	}
+	if p.Packed != nil {
+		if len(values) > 0 || p.Reporting != 30 || p.Version != 2 || s.slots%30 != 0 {
+			r.errors++
+			return
+		}
+		values, err = p.Packed.unpack()
+		if err != nil {
+			r.errors++
+			return
+		}
+	}
 	step := 1
 	if r.c.mode == "interval" {
 		if p.Wh == nil || len(values) != 0 {
@@ -73,6 +88,13 @@ func (r *receiver) take(body []byte, now int64) {
 		step = quarter
 	}
 	size := len(values)
+	if v := p.Features; v != nil {
+		if (r.c.arm != "E12" && r.c.arm != "OPT-F" && r.c.arm != "OPT-FR") || size != 0 || p.Version != 2 || !validPeriod(v.N) || s.slots%v.N != 0 || v.N != p.Reporting || v.M2 < 0 || v.S < 0 || v.Mean < 0 || v.Peak < max(v.First, v.Last, v.Mean) || (r.c.arm == "E12" && v.N != 30) || (r.c.arm != "E12" && p.Policy <= 0) {
+			r.errors++
+			return
+		}
+		size = v.N
+	}
 	if v := p.Summary; v != nil {
 		if (r.c.arm != "E8" && !selective(r.c.arm)) || size != 0 || !validPeriod(v.N) || s.slots%v.N != 0 || v.SD < 0 || v.Mean < 0 || p.Reporting != v.N || p.Policy <= 0 || r.c.arm == "E8" && v.N != window {
 			r.errors++
@@ -110,6 +132,9 @@ func (r *receiver) take(body []byte, now int64) {
 	s.seq = p.Seq
 	s.latest = p.Latest
 	s.slots += step * size
+	if p.Features != nil {
+		r.features += size
+	}
 	if p.Summary != nil {
 		r.summarized += size
 	}
@@ -151,7 +176,8 @@ func (r *receiver) snapshot(final bool) map[string]any {
 		row["wire_sha256"] = fmt.Sprintf("%x", wire.Sum(nil))
 		row["summarized_samples"] = r.summarized
 		row["fft_samples"] = r.spectral
-		if r.summarized == 0 && r.spectral == 0 {
+		row["feature_samples"] = r.features
+		if r.summarized == 0 && r.spectral == 0 && r.features == 0 {
 			row["stream_sha256"] = fmt.Sprintf("%x", h.Sum(nil))
 		}
 		if r.negative == 0 && r.c.speed == 1 {

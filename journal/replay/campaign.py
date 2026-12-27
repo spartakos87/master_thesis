@@ -34,12 +34,28 @@ SUITES = {
 
 CLASSIC = [f"E{i}" for i in range(1, 9)]
 SPECTRAL = ["E9", "E10", "E10R", "E11"]
+OPT = ["OPT", "OPT-R", "OPT-F", "OPT-FR"]
+SELECTIVE = ["E10", "E10R", "E13", "E14", "E15", *OPT]
+PAPER = [*CLASSIC, "B30", "B30Z", *SPECTRAL, "E12", "E13", "E14", "E15", "E16", *OPT]
+# E17 is a disturbance applied to multiple policies.
+RECOVERY = ["E7", "E10R", "E10", "OPT-R", "OPT"]
 STUDIES = {
     "spectral": ([10], ["E3", "E7", "E8", *SPECTRAL], 1, 10800, 60, 1),
     "smoke": ([4], CLASSIC, 1, 7200, 1, 300),
     "pilot": ([100], CLASSIC, 1, 3600, 120, 1),
     "calibration": ([100, 1000], ["E1", "E2"], 2, 600, 120, 1),
-    "full": ([1000, 5000, 10000], CLASSIC, 5, 7200, 600, 1),
+    "classic-full": ([1000, 5000, 10000], CLASSIC, 5, 7200, 600, 1),
+    "full": ([1000, 5000, 10000], PAPER, 5, 7200, 600, 1),
+    "screen": ([1000], ["B30", "E12", "E10R", "E10", "OPT-R", "OPT"], 5, 3600, 300, 1),
+    "iot-pilot": (
+        [100],
+        ["B30", "B30Z", "E12", "E7", "E10R", "E10", *OPT],
+        1,
+        3600,
+        120,
+        1,
+    ),
+    "e17": ([1000], RECOVERY, 5, 3600, 300, 1),
     "accuracy": ([10], CLASSIC, 1, 10800, 60, 1),
 }
 
@@ -80,14 +96,14 @@ def args(argv=None):
     p.add_argument(
         "--fft-k",
         type=int,
-        default=16,
+        default=None,
         help="Non-DC bins for E9/E11 and ceiling in E10/E10R",
     )
     p.add_argument(
         "--fft-period",
         type=int,
         choices=(10, 30, 60, 300, 600),
-        default=600,
+        default=None,
         help="E9/E11 frame duration in seconds",
     )
     p.add_argument(
@@ -100,13 +116,44 @@ def args(argv=None):
         "--payload-budget",
         type=float,
         default=0,
-        help="E10/E10R planning budget in JSON bytes/s, 0 disables",
+        help="Selective allocation budget in incoming JSON bytes/s, 0 disables",
     )
     p.add_argument(
         "--peak-feedback",
         action="store_true",
         help="Include delayed 900 s peak labels even for classic-only studies",
     )
+    p.add_argument(
+        "--cost-model",
+        type=Path,
+        help="Frozen empirical action costs from lan.sh calibrate",
+    )
+    p.add_argument(
+        "--cpu-budget-ms",
+        type=float,
+        default=0,
+        help="CPU-ms/s for the profiled path, 0 disables",
+    )
+    p.add_argument(
+        "--error-budget-w",
+        type=float,
+        default=10,
+        help="Mean estimated extra absolute error constraint, W",
+    )
+    p.add_argument("--solver-ms", type=int, default=2500)
+    p.add_argument(
+        "--oracle",
+        action="store_true",
+        help="Save an OPT snapshot for offline MILP comparison on up to 100 meters",
+    )
+    p.add_argument(
+        "--quota",
+        choices=("cpu", "ram"),
+        help="E17 only. Choose the TaskManager limit to reduce temporarily",
+    )
+    p.add_argument("--burst-fraction", type=float, default=0)
+    p.add_argument("--disturb-after", type=int, default=1200)
+    p.add_argument("--disturb-for", type=int, default=600)
     p.add_argument("--max-age", type=int, default=45)
     p.add_argument("--deadline-ms", type=int, default=5000)
     p.add_argument(
@@ -125,6 +172,23 @@ def args(argv=None):
         "--resume", type=Path, help="campaign directory on the generator laptop"
     )
     a = p.parse_args(argv)
+    if a.study and a.profile in ("full", "screen", "iot-pilot", "e17"):
+        if a.fft_period is None:
+            a.fft_period = 30
+        if a.fft_k is None:
+            a.fft_k = 4
+    a.fft_period = 600 if a.fft_period is None else a.fft_period
+    a.fft_k = 16 if a.fft_k is None else a.fft_k
+    if a.profile == "e17" and not a.quota and not a.resume:
+        p.error("E17 requires --quota cpu or --quota ram")
+    if a.quota and a.profile != "e17":
+        p.error("Quotas are restricted to the separate E17 experiment")
+    if not (
+        0 <= a.cpu_budget_ms <= 1e9
+        and 0 <= a.error_budget_w <= 1e9
+        and 1 <= a.solver_ms < 5000
+    ):
+        p.error("Check the optimiser budgets")
     if a.platform and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._@-]*", a.platform):
         p.error("Use an SSH host alias or user@host")
     if a.shelly and (
@@ -190,7 +254,37 @@ def plan(a):
         raise ValueError("Study duration must be a multiple of 600 seconds")
     if a.study and a.model != "ewma" and v != 1:
         raise ValueError("Trained models require speed 1")
-    feedback = a.study and (a.peak_feedback or bool(set(m).intersection(SPECTRAL)))
+    paper = a.study and a.profile in ("full", "screen", "iot-pilot", "e17")
+    if (
+        not 0 <= a.burst_fraction <= 1
+        or a.burst_fraction
+        and (not a.study or ramp < 1 or a.shelly)
+    ):
+        raise ValueError("Burst joins require a study ramp and multiple virtual meters")
+    if (paper or (a.study and set(m).intersection(OPT + ["E16"]))) and v != 1:
+        raise ValueError("The paper protocols require 1x wall time")
+    if a.quota and (
+        not set(m) <= set(RECOVERY)
+        or a.disturb_after <= ramp
+        or a.disturb_for < 15
+        or a.disturb_after + a.disturb_for + 60 >= d
+    ):
+        raise ValueError(
+            "E17 needs a settled baseline, a disturbance and a recovery period"
+        )
+    if a.oracle and (max(s) > 100 or not set(m).intersection(OPT)):
+        raise ValueError("Use --oracle with an OPT policy at up to 100 meters")
+    costs = {}
+    if a.cost_model:
+        if (
+            a.shelly
+            and a.offset < json.loads(a.cost_model.read_text())["training_seconds"]
+        ):
+            raise ValueError("Replay a held-out slice beyond price calibration")
+        from cost_fit import load_prices
+
+        costs = load_prices(a.cost_model)
+    feedback = a.study and (paper or a.peak_feedback or bool(set(m) - set(CLASSIC)))
     if a.study and set(m).intersection(("E9", "E11")) and a.fft_k > a.fft_period // 2:
         raise ValueError("FFT K cannot exceed half the frame length")
     if feedback and d < 1800:
@@ -212,7 +306,11 @@ def plan(a):
         ]
         random.Random(a.seed + rep - 1).shuffle(block)
         for t in block:
-            t["case"] = f"{len(out) + 1:03d}_{t['mode']}_{t['meters']}_r{rep:02d}"
+            t["case"] = (
+                f"{len(out) + 1:03d}_{t['mode']}_{t['meters']}_r{rep:02d}".replace(
+                    "-", "_"
+                )
+            )
             if a.study:
                 arm = t["mode"]
                 capacity = (
@@ -227,6 +325,15 @@ def plan(a):
                 )
                 t.update(
                     arm=arm,
+                    quota=a.quota,
+                    burst_fraction=a.burst_fraction,
+                    disturb_after=a.disturb_after,
+                    disturb_for=a.disturb_for,
+                    cpu_budget_ms=a.cpu_budget_ms,
+                    error_budget_w=a.error_budget_w,
+                    solver_ms=a.solver_ms,
+                    oracle=a.oracle,
+                    costs=costs if arm in OPT else {},
                     fft_k=a.fft_k,
                     fft_period=a.fft_period,
                     network_limit=a.network_limit,
@@ -235,7 +342,18 @@ def plan(a):
                     shelly=a.shelly,
                     offset=a.offset,
                     holdout=not a.shelly
-                    and (a.holdout or a.profile in ("accuracy", "spectral")),
+                    and (
+                        a.holdout
+                        or a.profile
+                        in (
+                            "accuracy",
+                            "spectral",
+                            "full",
+                            "screen",
+                            "iot-pilot",
+                            "e17",
+                        )
+                    ),
                     mode=ARMS[arm],
                     capacity=capacity,
                     model=model,
@@ -292,6 +410,34 @@ def remote(a, *cmd):
     ]
 
 
+def clock_probe(a):
+    """Estimate B minus A after SSH setup. Keep the narrowest observed bound."""
+    if a.platform == "local":
+        return {"offset_ms": 0, "half_rtt_ms": 0}
+    samples = []
+    with sp.Popen(remote(a, "clock"), stdin=sp.PIPE, stdout=sp.PIPE, text=True) as proc:
+        timeout = threading.Timer(30, stop, args=(proc,))
+        timeout.start()
+        try:
+            if proc.stdout.readline().strip() != "ready":
+                raise RuntimeError("Clock probe handshake failed")
+            for _ in range(5):
+                t0 = time.time_ns()
+                print("sample", file=proc.stdin, flush=True)
+                ts = int(proc.stdout.readline())
+                t1 = time.time_ns()
+                samples.append(((t1 - t0) / 2e6, (ts - (t1 + t0) / 2) / 1e6))
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except sp.TimeoutExpired:
+                stop(proc)
+            timeout.cancel()
+    half, offset = min(samples)
+    return {"offset_ms": offset, "half_rtt_ms": half}
+
+
 def stop(proc):
     if proc is not None and proc.poll() is None:
         proc.terminate()
@@ -321,6 +467,8 @@ def receive(proc, path, ready, problems):
 def run_case(a, case, path, capture_bytes=None):
     run = secrets.token_hex(5)
     save(path / "case.json", dict(**case, run=run))
+    if case.get("speed") == 1 and "arm" in case:
+        save(path / "clock_before.json", clock_probe(a))
     broker, env = credentials()
     flags = [
         "-run-id",
@@ -339,10 +487,12 @@ def run_case(a, case, path, capture_bytes=None):
         flags.extend(["-arm", case["arm"]])
         if case.get("peak_feedback"):
             flags.append("-peak-feedback")
-        if case["arm"] in SPECTRAL:
+        if case["arm"] in SPECTRAL + SELECTIVE:
             flags.extend(["-fft-k", str(case["fft_k"])])
         if case["arm"] in ("E9", "E11"):
             flags.extend(["-chunk", str(case["fft_period"])])
+        if case["arm"] in ("B30", "B30Z", "E12"):
+            flags.extend(["-chunk", "30"])
         setup = ["--study", json.dumps(dict(**case, run=run), separators=(",", ":"))]
     watcher = publisher = reader = None
     problems = []
@@ -381,6 +531,8 @@ def run_case(a, case, path, capture_bytes=None):
                 "-stats-dir",
                 str(path),
             ]
+            if case.get("burst_fraction"):
+                cmd.extend(["-burst-fraction", str(case["burst_fraction"])])
             if case.get("holdout"):
                 cmd.append("-holdout")
             deadline = (
@@ -397,6 +549,10 @@ def run_case(a, case, path, capture_bytes=None):
                     cmd.append("-power-stdin")
                 publisher = sp.Popen(
                     cmd, stdin=power, stdout=out, stderr=errors, env=env
+                )
+                save(
+                    path / "started.json",
+                    {"run": run, "unix_ms": time.time_ns() // 1000000},
                 )
                 resources = Resources(publisher.pid, "generator")
                 while publisher.poll() is None:
@@ -431,6 +587,8 @@ def run_case(a, case, path, capture_bytes=None):
             stop(watcher)
             if reader:
                 reader.join(3)
+    if case.get("speed") == 1 and "arm" in case:
+        save(path / "clock_after.json", clock_probe(a))
 
 
 def series(path):
@@ -543,15 +701,31 @@ def analyse(case, path):
         and src["wire_sha256"] == recv["wire_sha256"]
         and src["summarized_samples"] == recv["summarized_samples"]
         and (
-            (src["summarized_samples"] > 0 and case.get("arm") in ("E8", "E10", "E10R"))
-            or (src.get("fft_samples", 0) > 0 and case.get("arm") in SPECTRAL)
+            (src["summarized_samples"] > 0 and case.get("arm") in ["E8", *SELECTIVE])
+            or (
+                src.get("fft_samples", 0) > 0
+                and case.get("arm") in SPECTRAL + SELECTIVE
+            )
+            or (
+                src.get("feature_samples", 0) > 0
+                and case.get("arm") in ("E12", "OPT-F", "OPT-FR")
+            )
             or src["stream_sha256"] == recv.get("stream_sha256")
         )
         and src.get("fft_samples", 0) == recv.get("fft_samples", 0)
+        and src.get("feature_samples", 0) == recv.get("feature_samples", 0)
         and src["meters"] == recv["complete_meters"]
         and not recv["invalid"]
     ):
         failures.append("Delivery or ordered sample hash mismatch")
+    if case["speed"] == 1 and "arm" in case:
+        for phase in ("before", "after"):
+            check = json.loads((path / f"clock_{phase}.json").read_text())
+            metrics[f"clock_{phase}_ms"] = check["offset_ms"]
+            metrics[f"clock_uncertainty_{phase}_ms"] = check["half_rtt_ms"]
+        metrics["clock_change_ms"] = (
+            metrics["clock_after_ms"] - metrics["clock_before_ms"]
+        )
     if recv["clock_negative"]:
         failures.append("Negative age, check clock synchronization")
     for role in ("platform", "generator", "receiver", "publisher"):
@@ -585,6 +759,13 @@ def aggregate(root, plan, results):
             "ok": len(good),
             "failed": sum(r["status"] == "failed" for r in matched),
         }
+        if any("expected_windows" in r for r in matched):
+            info["attempted_windows"] = sum(
+                r["expected_windows"] for r in matched if r.get("started")
+            )
+            info["late_or_unobserved"] = sum(
+                r["late"] + r["unobserved"] for r in matched if r.get("started")
+            )
         keys = sorted(
             {
                 k
@@ -599,6 +780,10 @@ def aggregate(root, plan, results):
                         "reconstruction_",
                         "encode_",
                         "budget_",
+                        "solver_",
+                        "decision_",
+                        "recovery_",
+                        "resource_alarm_",
                     )
                 )
                 or k
@@ -629,6 +814,10 @@ def aggregate(root, plan, results):
                     "age_violation_ratio",
                     "policy_meters",
                     "summary_windows",
+                    "feature_coverage",
+                    "worst_meter_miss",
+                    "age_violation_ratio",
+                    "mqtt_aoi_p95_ms",
                 )
             }
         )
@@ -765,11 +954,32 @@ def execute(a):
             if isinstance(e, KeyboardInterrupt):
                 raise
         finally:
+            if "arm" in case:
+                from paper_report import audit
+
+                try:
+                    result.update(audit(case, path))
+                    if (
+                        result.get("invalid_observations")
+                        or result.get("duplicate_commits")
+                        or result.get("unobserved")
+                    ):
+                        result["status"] = "failed"
+                        result.setdefault(
+                            "error",
+                            "Incomplete, invalid or duplicate committed forecasts",
+                        )
+                except (OSError, ValueError, TypeError, KeyError) as audit_error:
+                    result.update(status="failed", audit_error=str(audit_error))
             save(path / "result.json", result)
             save(folder / "result.json", result)
             results[key] = result
             aggregate(root, cases, results)
             print(result["status"], result.get("error", ""), flush=True)
+    if "arm" in cases[0]:
+        from paper_report import report
+
+        report(root)
     return int(any(r["status"] != "ok" for r in results.values()))
 
 

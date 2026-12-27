@@ -1,0 +1,8 @@
+# Opt-in initial limits for E17 on the isolated meter-study TaskManager only.
+services:
+  taskmanager:
+    cpus: 2.0
+    mem_limit: 4096m
+    memswap_limit: 4096m
+    labels:
+      meter-study.e17: "enabled"

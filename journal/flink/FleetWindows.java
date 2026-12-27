@@ -53,8 +53,8 @@ public final class FleetWindows {
         // representation until inference. Never synthesize missing samples.
         private void joinFrames(ObjectNode msg,String key,int pos,Collector<String> out) throws Exception {
             int length=msg.path("reporting_s").asInt();
-            int formats=(msg.has("p_w")?1:0)+(msg.has("fft")?1:0)+(msg.has("summary")?1:0);
-            String kind=msg.has("p_w")?"p_w":msg.has("fft")?"fft":"summary";
+            int formats=(msg.has("p_w")?1:0)+(msg.has("fft")?1:0)+(msg.has("summary")?1:0)+(msg.has("features")?1:0)+(msg.has("packed")?1:0);
+            String kind=msg.has("p_w")?"p_w":msg.has("fft")?"fft":msg.has("features")?"features":msg.has("packed")?"packed":"summary";
             JsonNode payload=msg.path(kind);
             int count=payload.isArray()?payload.size():payload.path("n").asInt();
             if(pos<0 || formats!=1 || length<=0 || length>SIZE || SIZE%length!=0 ||

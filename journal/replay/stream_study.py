@@ -1,5 +1,6 @@
 """Platform-side bridge and consumers. Only counters and per-window records go over SSH."""
 
+import copy
 import json
 import os
 import threading
@@ -110,6 +111,8 @@ def database():
 
 class Study:
     def __init__(self, c, emit):
+        self.application_delays = []
+        self.disturbance = None
         self.c = c
         self.emit = emit
         self.run = c["run"]
@@ -201,6 +204,11 @@ class Study:
             raise TimeoutError("MQTT bridge")
         self.check()
         stack.callback(self.stop)
+        if self.c.get("quota"):
+            from quota import Disturbance
+
+            self.disturbance = Disturbance(self.c, self.emit)
+            self.disturbance.launch(stack, self.guard)
         for func in (self.consume, self.monitor):
             t = threading.Thread(target=self.guard, args=(func,), daemon=True)
             t.start()
@@ -220,9 +228,17 @@ class Study:
                 client.ack(msg.mid, msg.qos)
                 return
             with self.lock:
-                if not self.meters[p["meter"]].ingest(p):
+                m = self.meters[p["meter"]]
+                previous_version = m.observed
+                if not m.ingest(p):
                     client.ack(msg.mid, msg.qos)
                     return
+                if not m.first_seen:
+                    m.first_seen = now()
+                if m.observed > previous_version and m.observed == m.revision:
+                    self.application_delays.append(now() - m.changed)
+                if self.disturbance and not self.received:
+                    self.disturbance.start.set()
                 self.received += 1
                 self.payload += len(msg.payload)
 
@@ -281,6 +297,7 @@ class Study:
                                     "fft_bins",
                                     "fft_frames",
                                     "summary_samples",
+                                    "feature_samples",
                                     "direct_spectral",
                                     "encoding",
                                     "reconstructed_peak_w",
@@ -333,7 +350,11 @@ class Study:
             ("-out", "predict")
         ]:
             stats = http(ADMIN + self.name + suffix + "/stats")
-            lag += stats["subscriptions"][sub]["msgBacklog"]
+            subscription = stats["subscriptions"][sub]
+            lag += subscription["msgBacklog"]
+            if suffix == "-in":
+                self.ingress_backlog = subscription["msgBacklog"]
+                self.departures = subscription.get("msgRateOut", 0)
         bp = 0
         if self.job:
             job = http(self.job)
@@ -389,14 +410,48 @@ class Study:
                 prev_payload = self.payload
                 previous, prev, self.net = t, self.received, net_total
                 amounts = [stamp - m.at for m in active.values()]
-                predicted = self.forecast.predict(x)
-                risk, actions = choose(c, active, stamp, x, predicted, self.feedback)
-                commands = []
-                plan_stats = (
-                    estimates(actions, c) if c["arm"] in ("E10", "E10R") else {}
+                x.update(
+                    ingress_backlog=getattr(self, "ingress_backlog", 0),
+                    departures=getattr(self, "departures", 0),
                 )
+                # Do not block MQTT delivery or commits while solving the allocation.
+                snapshots = {k: copy.copy(m) for k, m in active.items()}
+                feedback = copy.copy(self.feedback)
+                feedback.errors = self.feedback.errors.copy()
+                feedback.times = self.feedback.times.copy()
+            predicted = self.forecast.predict(x)
+            diagnostics = {}
+            solver_start = time.monotonic()
+            risk, actions = choose(
+                c, snapshots, stamp, x, predicted, feedback, diagnostics
+            )
+            self.feedback.service_rate = getattr(feedback, "service_rate", 0)
+            self.feedback.saved_problem = getattr(feedback, "saved_problem", False)
+            if "problem" in diagnostics:
+                self.emit(
+                    dict(event="oracle", epoch_ms=stamp, **diagnostics.pop("problem"))
+                )
+            diagnostics["decision_ms"] = 1000 * (time.monotonic() - solver_start)
+            commands = []
+            plan_stats = (
+                estimates(actions, c)
+                if actions and isinstance(next(iter(actions.values())), Action)
+                else {}
+            )
+            with self.lock:
+                for m in active.values():
+                    m.age_checks += 1
+                    m.age_exceed += int(stamp - m.at > c["max_age"] * 1000)
+                    m.reduced_ticks += int(m.actual > 1)
+                    m.reduced_share = 0.98 * m.reduced_share + 0.02 * (m.actual > 1)
+                    if m.actual > 1:
+                        m.reduced_since = m.reduced_since or stamp
+                    else:
+                        m.reduced_since = 0
                 for k, s in actions.items():
                     m = active[k]
+                    if m.end >= c["seconds"]:
+                        continue
                     action = s if isinstance(s, Action) else Action(s, summary=s == 600)
                     if action == m.action:
                         continue
@@ -412,9 +467,14 @@ class Study:
                         "expires_ms": stamp
                         + int(1000 * (c["seconds"] / c["speed"] + c["ramp"] + 120)),
                     }
+                    if action.features:
+                        command["features"] = True
                     commands.append((k, command))
                 applied = sum(1 for m in self.meters.values() if m.observed > 0)
                 changed = sum(1 for m in active.values() if m.actual > 1)
+                if self.application_delays:
+                    diagnostics["applied_delay_ms"] = max(self.application_delays)
+                    self.application_delays.clear()
             if commands:
                 pipe = self.cache.pipeline(transaction=False)
                 for k, cmd in commands:
@@ -458,6 +518,7 @@ class Study:
                 profiled_costs=len(self.feedback.times),
                 profiled_errors=len(self.feedback.errors),
                 **plan_stats,
+                **diagnostics,
                 control_bytes=self.command_bytes,
             )
             if self.peak_evals:
@@ -470,6 +531,8 @@ class Study:
                 row.update(
                     age_violations=sum(a > c["max_age"] * 1000 for a in amounts),
                     age_total=len(amounts),
+                    age_violation_fraction=sum(a > c["max_age"] * 1000 for a in amounts)
+                    / len(amounts),
                 )
             self.emit(row)
 
@@ -482,10 +545,27 @@ class Study:
             time.sleep(0.1)
         self.stop()
         self.check()
+        if self.disturbance and not self.disturbance.restored:
+            raise RuntimeError("E17 did not complete its full disturbance cycle")
         if self.windows != expected or self.forwarded != self.received:
             raise TimeoutError(
                 f"{self.windows}/{expected} windows, {self.forwarded}/{self.received} forwarded"
             )
+        if self.c["speed"] == 1:
+            for key, m in self.meters.items():
+                self.emit(
+                    {
+                        "event": "meter_quality",
+                        "meter": key,
+                        "epoch_ms": now(),
+                        "first_seen_ms": m.first_seen,
+                        "observed_ticks": m.age_checks,
+                        "stale_ticks": m.age_exceed,
+                        "reduced_ticks": m.reduced_ticks,
+                        "commands": m.revision,
+                        "last_applied": m.observed,
+                    }
+                )
         self.emit(
             {
                 "event": "pipeline",

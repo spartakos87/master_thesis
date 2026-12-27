@@ -103,7 +103,7 @@ func (c config) meter(ctx context.Context, days []day, id int, epoch time.Time, 
 	if err := token.Error(); err != nil {
 		return fmt.Errorf("CONNECT: %w", err)
 	}
-	if c.arm == "E9" || c.arm == "E11" {
+	if c.arm == "E9" || c.arm == "E11" || c.arm == "E12" || c.arm == "B30Z" {
 		p.clock = ctx
 	}
 	if c.mode == "adaptive" {

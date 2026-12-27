@@ -4,7 +4,7 @@
 
 **Primary question.** Under the same processing capacity and communication limits, does anticipating overload reduce the proportion of household peak forecasts that arrive late or never arrive? An improvement must also satisfy the agreed limits on data age and forecast error.
 
-This is a protocol for a local testbed. The repository already contains E1–E11, including E10R. E12–E17, the additional fixed controls and the proposed optimiser require further implementation. No performance results are asserted here.
+The [two-host campaign guide](../../../journal/replay/PAPER.md) covers E1–E16, E10R, the fixed controls and the OPT variants. E17 applies a separate resource disturbance across five policies. The protocol is implemented for local collection. Final measurements are pending.
 
 ## 1. What is predicted
 
@@ -46,17 +46,17 @@ Use the same initialisation, delayed labels, chronological updates and applicati
 | **E10** | Use that allocator with the larger of current and predicted pressure. | Main comparison available today. Does the 60 s prediction improve service under the same budgets? |
 | E11 | Send exactly the spectrum used in E9. Derive variability and first-difference energy directly in frequency space, and use a peak proxy. | Does avoiding inverse FFT justify the loss of the reconstructed maximum? Compare features and CPU separately. |
 
-### Proposed additions
+### Additional policies and interventions
 
 | ID | Intervention | Why it is needed |
 |---|---|---|
-| Fixed 30 s | Send complete 30 s batches on the Flink path. Also test a lossless byte codec on the same batches, including encode/decode cost. | A strong, inexpensive reference within a nominal 45 s age limit. Verify actual age. |
+| B30 / B30Z | Send complete 30 s batches on the Flink path. Also test a lossless byte codec on the same batches, including encode/decode cost. | A strong, inexpensive reference within a nominal 45 s age limit. Verify actual age. |
 | E12 | Send mergeable statistics that preserve the four raw-model inputs at the same legal report periods. Test fixed 30 s first, then allow the allocator to select this option. | Establish whether the present forecasting task needs waveforms or Fourier coefficients at all. |
 | E13 | Randomly permute the same set of reductions among eligible meters with compatible actions. Preserve group size, periods and aggregate cost within tolerance. | Is informed ranking better than changing the same number of meters at random? |
 | E14 | Remove age terms and age-based eligibility from selection. Retain the deadline guard and keep measuring age. | Isolate the consequences of ignoring age. Mark this as a deliberate relaxation. |
 | E15 | Remove matured forecast-error feedback from the controller. Retain identical feedback messages, forecast scoring and model updates. | Does application feedback change allocation enough to justify its use? |
 | E16 | Implement a reactive device-rate controller inspired by [Gotin et al.](../LiteratureReview/README.md#a05), mapping measured processing throughput to the same legal periods. Use raw batches and the common path. | Compare with an external feedback design. Document the mapping and tuning as an adaptation of the paper. |
-| E17 | Reduce a host CPU quota temporarily, restore it, then repeat separately for memory. Apply the same schedule to E7, E10R, E10 and the proposed pair. | Measure reaction time, backlog growth, missed forecasts and recovery. Separate a possible increase in demand from a fall in service capacity. |
+| E17 | Reduce the Flink TaskManager container CPU quota temporarily, restore it, then repeat separately for memory. Apply the same schedule to E7, E10R, E10 and the proposed pair. | Measure reaction time, backlog growth, missed forecasts and recovery. Separate a possible increase in demand from a fall in service capacity. |
 | OPT-R / OPT | Run the [proposed optimisation](../AlgorithmForOptimisation/README.md) twice with identical prices, candidates and constraints. Only OPT uses a resource forecast. | OPT versus OPT-R tests prediction. OPT versus E10 tests the allocation method with matched actions. Repeat with E12 enabled for both optimisers. |
 
 For a clean comparison with E10, restrict OPT to the common action set first. Run E13–E15 against the same parent policy one change at a time. Record achieved bytes and message rates even when configured limits match. If they differ, compare operating curves at a common achieved budget and report any failure to find comparable points.
@@ -93,7 +93,7 @@ Use separate runs for fitting and evaluation. Compare persistence, the damped ex
 2. Start from the existing 1,000, 5,000 and 10,000 sender settings if Host A can sustain them. Add points around the measured capacity boundary. Keep 1× wall-clock speed for deadlines and age. Use at least five paired repetitions as a starting design, randomise policy order within each block and increase replication if pilot variability demands it.
 3. For each pair, match the warm-up, scoring interval and drain time. Reset queues, predictor state and command state between runs. Log startup separately from steady operation. Two-hour runs give only 12 complete ten-minute windows per fully active meter, with 10 returned peak labels. Use longer measured traces for forecast accuracy.
 4. Sweep the message limit and the incoming JSON byte limit independently, then together. Use 45 s maximum age and 5 s commit deadline for the primary test. Isolate relaxed limits for 60 s and 600 s reporting. Record infeasible allocations explicitly.
-5. For E17, select a reproducible quota reduction and duration during calibration. Record them before testing. Compare a predictable ramp and an unannounced step separately. Define recovery as the first three consecutive control ticks after restoration with backlog and latency back inside their prespecified normal ranges. Report unrecovered runs as censored.
+5. For E17, use the dedicated container with 2 CPUs and 4096 MiB of RAM. Apply a CPU limit of 0.5 or a memory limit of 3072 MiB in separate campaigns. Record the timing before testing. Evaluate gradual and concentrated sender arrivals separately from these unannounced steps. Define recovery as the first three consecutive control ticks after restoration with backlog and latency back inside their prespecified normal ranges. Report unrecovered runs as censored.
 
 ### Stage D — Check the optimiser itself
 
@@ -116,6 +116,6 @@ The primary contrast is E10 versus E10R for the present implementation and OPT v
 
 ## 6. Reproducibility and current limits
 
-See the [campaign definitions](../../../journal/replay/campaign.py), [two-host guide](../../../journal/replay/STUDY.md), [spectral evaluation](../../../journal/replay/SPECTRAL.md) and [analysis code](../../../journal/replay/study_analysis.py). The study profile `full` targets E1–E8. The `spectral` defaults are a ten-meter, single-repetition run. The `--shelly` route uses one recorded meter. None of these presets alone implements the complete comparison above.
+See the [campaign definitions](../../../journal/replay/campaign.py), [two-host guide](../../../journal/replay/STUDY.md), [spectral evaluation](../../../journal/replay/SPECTRAL.md) and [analysis code](../../../journal/replay/study_analysis.py). The study profile `full` covers 23 policies with peak feedback. The original E1–E8 grid is `classic-full`. Use `screen` for six paired policies and `e17` for externally applied quota changes. The `spectral` defaults are a ten-meter, single-repetition run. The `--shelly` route uses one recorded meter. None of these presets alone implements the complete comparison above.
 
-Archive the commit, machine specifications, clock checks, versions, seeds, trace hashes, policy settings, actual changes, per-origin forecasts, source references, resource series and failure logs. Add an independent expected-window reconciliation step before final analysis. The current analyser can reject missing or duplicate windows, and summarising only successful runs would bias the primary outcome. Keep raw household traces under the applicable data permissions.
+Archive the commit, machine specifications, clock checks, versions, seeds, trace hashes, policy settings, actual changes, per-origin forecasts, source references, resource series and failure logs. The [delivery audit](../../../journal/replay/paper_report.py) reconciles expected meter-window pairs with observed commits, even when strict validation fails. It keeps first attempts separate from retries. Report both the late-only lower bound and the conservative late-plus-unobserved fraction. A lost log can hide a successful commit. Inspect paired delivery outcomes alongside the coverage of the successful runs used to compare accuracy. The report uses paired t intervals across independent run seeds and UTC-day blocks for recorded power. Keep raw household traces under the applicable data permissions.

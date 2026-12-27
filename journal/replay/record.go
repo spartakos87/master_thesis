@@ -77,7 +77,7 @@ func (c config) writeStats(meters []meterStats, dispatch, acks delays) error {
 		header := []string{
 			"meter", "window", "generated_ms", "n", "mean_w", "sd_w", "peak_w",
 			"summary", "json_bytes", "uncompressed_json_bytes", "first_300_peak_w",
-			"summary_samples", "fft_samples", "fft_frames", "fft_bins", "encode_ns",
+			"summary_samples", "fft_samples", "fft_frames", "fft_bins", "encode_ns", "feature_samples", "slope_rms_w",
 		}
 		err = saveCSV(filepath.Join(c.statsDir, "reference.csv"), header, func(w *csv.Writer) {
 			for i, m := range meters {
@@ -87,7 +87,7 @@ func (c config) writeStats(meters []meterStats, dispatch, acks delays) error {
 						strconv.Itoa(x.N), fmt.Sprint(x.Mean), fmt.Sprint(x.SD), fmt.Sprint(x.peak),
 						strconv.FormatBool(x.summarized), strconv.Itoa(x.wireBytes), strconv.Itoa(x.fullBytes),
 						fmt.Sprint(x.firstHalf), strconv.Itoa(x.summarySamples), strconv.Itoa(x.fftSamples),
-						strconv.Itoa(x.fftFrames), strconv.Itoa(x.bins), strconv.FormatInt(x.encodeNS, 10),
+						strconv.Itoa(x.fftFrames), strconv.Itoa(x.bins), strconv.FormatInt(x.encodeNS, 10), strconv.Itoa(x.featureSamples), strconv.FormatFloat(x.diffs, 'g', -1, 64),
 					})
 				}
 			}
