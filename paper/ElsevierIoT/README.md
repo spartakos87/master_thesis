@@ -1,5 +1,12 @@
 # Internet of Things (Elsevier) — Επιλεκτική αποστολή μετρήσεων
 
+## Paper outline in English
+
+1. [Abstract](Abstract/README.md)
+2. [Literature review](LiteratureReview/README.md)
+3. [Experiments](Experiments/README.md)
+4. [Algorithm for optimisation](AlgorithmForOptimisation/README.md)
+
 **Προτεινόμενος τίτλος**
 
 *Predictive and Freshness-Aware Adaptive Data Reporting for Large-Scale IoT Systems: A Smart Metering Case Study*
